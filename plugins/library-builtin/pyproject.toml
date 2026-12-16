@@ -1,0 +1,13 @@
+[build-system]
+requires = ["hatchling>=1.25.0"]
+build-backend = "hatchling.build"
+
+[project]
+name = "arceda-plugin-library-builtin"
+version = "0.1.0"
+description = "Original built-in analog symbol & SPICE model library for ArcEDA"
+requires-python = ">=3.12,<3.14"
+dependencies = []
+
+[tool.hatch.build.targets.wheel]
+packages = ["arceda_library_builtin"]

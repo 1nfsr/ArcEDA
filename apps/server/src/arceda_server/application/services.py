@@ -37,9 +37,7 @@ class ProjectService:
         self._repo = repo
         self._plugins = plugin_host
 
-    def create_project(
-        self, name: str, description: str, ctx: RequestContext
-    ) -> ProjectRecord:
+    def create_project(self, name: str, description: str, ctx: RequestContext) -> ProjectRecord:
         clean_name = name.strip()
         if not clean_name:
             raise ValidationError("Project name must not be empty.")
@@ -264,9 +262,7 @@ class DocumentService:
             document_id=document_id, revision=target_revision, owner_id=ctx.owner_id
         )
         if rev is None:
-            raise NotFoundError(
-                f"Revision {target_revision} not found for document {document_id}"
-            )
+            raise NotFoundError(f"Revision {target_revision} not found for document {document_id}")
         return self.save_document(
             document_id=document_id,
             base_revision=base_revision,

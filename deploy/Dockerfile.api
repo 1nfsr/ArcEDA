@@ -5,10 +5,8 @@ RUN pip install --no-cache-dir uv
 
 COPY pyproject.toml .python-version ./
 COPY apps/server/pyproject.toml apps/server/pyproject.toml
-COPY plugins/example-noop/pyproject.toml plugins/example-noop/pyproject.toml
-
-COPY apps/server apps/server
 COPY plugins plugins
+COPY apps/server apps/server
 COPY schema schema
 
 RUN uv sync --all-packages --no-dev

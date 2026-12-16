@@ -23,6 +23,7 @@ services:
       ARCEDA_AUTH_MODE: ${ARCEDA_AUTH_MODE:-single_user}
       ARCEDA_SESSION_SECRET: ${ARCEDA_SESSION_SECRET:-change-me-in-production}
       ARCEDA_PLUGINS_DIRS: '["/app/plugins"]'
+      ARCEDA_SIM_EXECUTOR: celery
     volumes:
       - arceda_storage:/data/storage
     depends_on:

@@ -5,12 +5,23 @@ from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from typing import Annotated, Any
 
-from fastapi import Depends, FastAPI, Header, Query, Request, WebSocket, WebSocketDisconnect, status
+from fastapi import (
+    Depends,
+    FastAPI,
+    Header,
+    Query,
+    Request,
+    Response,
+    WebSocket,
+    WebSocketDisconnect,
+    status,
+)
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from sqlalchemy.engine import Engine
 
 from ..application.services import DocumentService, PluginService, ProjectService
+from ..application.simulation import LibraryService, SimulationService
 from ..domain.errors import (
     CommandError,
     ConflictError,
@@ -25,22 +36,37 @@ from ..domain.ports import (
     RequestContext,
 )
 from ..infra.auth import AuthProvider, build_auth_provider
+from ..infra.auth_repository import SqlAlchemyApiTokenRepository
 from ..infra.config import Settings
 from ..infra.db import Base, check_db_ready, create_db_engine, create_session_factory
 from ..infra.repositories import SqlAlchemyDocumentRepository, SqlAlchemyProjectRepository
+from ..infra.sandbox import SandboxLimits
+from ..infra.sim_repository import SimulationJobRecord, SqlAlchemySimulationRepository
 from ..infra.storage import LocalFilesystemStorage
 from ..plugins.host import PluginHost
 from .schemas import (
+    ApiTokenCreatedResponse,
+    ApiTokenCreateRequest,
+    ApiTokenResponse,
+    AuthMeResponse,
     DocumentCommandRequest,
     DocumentCreateRequest,
     DocumentResponse,
     DocumentRestoreRequest,
     DocumentRevisionResponse,
     DocumentSaveRequest,
+    ExampleImportResponse,
+    ExampleSummaryResponse,
+    LibraryItemResponse,
+    LoginRequest,
     PluginResponse,
     ProjectCreateRequest,
     ProjectResponse,
     ProjectUpdateRequest,
+    SimulationCreateRequest,
+    SimulationJobResponse,
+    SimulationMeasureRequest,
+    ValidateDocumentRequest,
 )
 
 
@@ -49,9 +75,12 @@ class AppContainer:
     settings: Settings
     engine: Engine
     auth: AuthProvider
+    tokens: SqlAlchemyApiTokenRepository
     plugin_host: PluginHost
     projects: ProjectService
     documents: DocumentService
+    libraries: LibraryService
+    simulations: SimulationService
     plugins: PluginService
     storage: LocalFilesystemStorage
 
@@ -95,6 +124,26 @@ def _to_rev_dto(rec: DocumentRevisionRecord) -> DocumentRevisionResponse:
     )
 
 
+def _to_sim_dto(
+    rec: SimulationJobRecord, meta: dict[str, Any] | None = None
+) -> SimulationJobResponse:
+    return SimulationJobResponse(
+        id=rec.id,
+        projectId=rec.project_id,
+        documentId=rec.document_id,
+        configDocId=rec.config_doc_id,
+        engine=rec.engine,
+        engineVersion=rec.engine_version,
+        config=rec.config,
+        status=rec.status,
+        error=rec.error,
+        createdAt=rec.created_at,
+        startedAt=rec.started_at,
+        finishedAt=rec.finished_at,
+        waveformMetadata=meta,
+    )
+
+
 def create_app(settings: Settings | None = None) -> FastAPI:
     cfg = settings or Settings()
 
@@ -112,22 +161,40 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     plugin_host = PluginHost()
     project_repo = SqlAlchemyProjectRepository(sf)
     doc_repo = SqlAlchemyDocumentRepository(sf)
+    sim_repo = SqlAlchemySimulationRepository(sf)
+    token_repo = SqlAlchemyApiTokenRepository(sf)
+    storage = LocalFilesystemStorage(cfg.storage_dir)
+    doc_service = DocumentService(
+        doc_repo=doc_repo,
+        project_repo=project_repo,
+        plugin_host=plugin_host,
+        autosave_window_sec=cfg.autosave_merge_window_sec,
+        autosave_max_count=cfg.autosave_max_count,
+    )
+    lib_service = LibraryService(plugin_host=plugin_host)
+    sim_service = SimulationService(
+        sim_repo=sim_repo,
+        documents=doc_service,
+        libraries=lib_service,
+        plugin_host=plugin_host,
+        storage=storage,
+        executor_mode=cfg.sim_executor,
+        limits=SandboxLimits(timeout_sec=cfg.sim_timeout_sec, memory_mb=cfg.sim_memory_mb),
+        retention_days=cfg.sim_retention_days,
+    )
 
     container = AppContainer(
         settings=cfg,
         engine=engine,
-        auth=build_auth_provider(cfg),
+        auth=build_auth_provider(cfg, token_repo=token_repo),
+        tokens=token_repo,
         plugin_host=plugin_host,
         projects=ProjectService(repo=project_repo, plugin_host=plugin_host),
-        documents=DocumentService(
-            doc_repo=doc_repo,
-            project_repo=project_repo,
-            plugin_host=plugin_host,
-            autosave_window_sec=cfg.autosave_merge_window_sec,
-            autosave_max_count=cfg.autosave_max_count,
-        ),
+        documents=doc_service,
+        libraries=lib_service,
+        simulations=sim_service,
         plugins=PluginService(host=plugin_host),
-        storage=LocalFilesystemStorage(cfg.storage_dir),
+        storage=storage,
     )
 
     @asynccontextmanager
@@ -171,7 +238,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         cookie = request.cookies.get("arceda_session")
         return container.auth.authenticate_headers(authorization, cookie)
 
+    def get_write_ctx(ctx: Annotated[RequestContext, Depends(get_ctx)]) -> RequestContext:
+        if "write" not in ctx.scopes:
+            raise UnauthorizedError("Write scope required for this operation.")
+        return ctx
+
     CtxDep = Annotated[RequestContext, Depends(get_ctx)]
+    WriteCtxDep = Annotated[RequestContext, Depends(get_write_ctx)]
 
     # --- Probes (K8s-ready) ---
     @app.get("/health")
@@ -187,6 +260,86 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             content={"status": "ready" if db_ok else "degraded", "database": db_ok},
         )
 
+    # --- Auth & API Tokens ---
+    @app.get("/api/v1/auth/me", response_model=AuthMeResponse)
+    def auth_me(
+        request: Request,
+        authorization: Annotated[str | None, Header()] = None,
+    ) -> AuthMeResponse:
+        cookie = request.cookies.get("arceda_session")
+        try:
+            ctx = container.auth.authenticate_headers(authorization, cookie)
+            return AuthMeResponse(
+                authMode=cfg.auth_mode,
+                authenticated=True,
+                actorId=ctx.actor_id,
+                ownerId=ctx.owner_id,
+                scopes=sorted(ctx.scopes),
+            )
+        except UnauthorizedError:
+            return AuthMeResponse(authMode=cfg.auth_mode, authenticated=False)
+
+    @app.post("/api/v1/auth/login", response_model=AuthMeResponse)
+    def auth_login(body: LoginRequest, response: Response) -> AuthMeResponse:
+        token = container.auth.verify_login(body.password)
+        response.set_cookie(
+            key="arceda_session",
+            value=token,
+            httponly=True,
+            samesite="lax",
+            secure=cfg.cookie_secure,
+            path="/",
+        )
+        return AuthMeResponse(
+            authMode=cfg.auth_mode,
+            authenticated=True,
+            actorId=cfg.single_user_owner_id,
+            ownerId=cfg.single_user_owner_id,
+            scopes=["read", "write"],
+        )
+
+    @app.post("/api/v1/auth/logout")
+    def auth_logout(response: Response) -> dict[str, bool]:
+        response.delete_cookie(key="arceda_session", path="/")
+        return {"ok": True}
+
+    @app.get("/api/v1/auth/tokens", response_model=list[ApiTokenResponse])
+    def list_api_tokens(ctx: CtxDep) -> list[ApiTokenResponse]:
+        return [
+            ApiTokenResponse(
+                id=t.id,
+                name=t.name,
+                scope=t.scope,
+                lastUsedAt=t.last_used_at,
+                expiresAt=t.expires_at,
+                createdAt=t.created_at,
+            )
+            for t in container.tokens.list_by_owner(ctx.owner_id)
+        ]
+
+    @app.post("/api/v1/auth/tokens", response_model=ApiTokenCreatedResponse, status_code=201)
+    def create_api_token(body: ApiTokenCreateRequest, ctx: WriteCtxDep) -> ApiTokenCreatedResponse:
+        rec, plaintext = container.tokens.create(
+            owner_id=ctx.owner_id,
+            name=body.name,
+            scope=body.scope,
+            expires_in_days=body.expiresInDays,
+        )
+        return ApiTokenCreatedResponse(
+            id=rec.id,
+            name=rec.name,
+            scope=rec.scope,
+            lastUsedAt=rec.last_used_at,
+            expiresAt=rec.expires_at,
+            createdAt=rec.created_at,
+            token=plaintext,
+        )
+
+    @app.delete("/api/v1/auth/tokens/{token_id}", status_code=204)
+    def revoke_api_token(token_id: str, ctx: WriteCtxDep) -> None:
+        if not container.tokens.revoke(token_id, ctx.owner_id):
+            raise NotFoundError(f"API token not found: {token_id}")
+
     # --- Projects ---
     @app.get("/api/v1/projects", response_model=list[ProjectResponse])
     def list_projects(
@@ -197,10 +350,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return [_to_project_dto(p) for p in container.projects.list_projects(ctx, limit, offset)]
 
     @app.post("/api/v1/projects", response_model=ProjectResponse, status_code=201)
-    def create_project(body: ProjectCreateRequest, ctx: CtxDep) -> ProjectResponse:
-        return _to_project_dto(
-            container.projects.create_project(body.name, body.description, ctx)
-        )
+    def create_project(body: ProjectCreateRequest, ctx: WriteCtxDep) -> ProjectResponse:
+        return _to_project_dto(container.projects.create_project(body.name, body.description, ctx))
 
     @app.get("/api/v1/projects/{project_id}", response_model=ProjectResponse)
     def get_project(project_id: str, ctx: CtxDep) -> ProjectResponse:
@@ -208,14 +359,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.patch("/api/v1/projects/{project_id}", response_model=ProjectResponse)
     def update_project(
-        project_id: str, body: ProjectUpdateRequest, ctx: CtxDep
+        project_id: str, body: ProjectUpdateRequest, ctx: WriteCtxDep
     ) -> ProjectResponse:
         return _to_project_dto(
             container.projects.update_project(project_id, ctx, body.name, body.description)
         )
 
     @app.delete("/api/v1/projects/{project_id}", status_code=204)
-    def delete_project(project_id: str, ctx: CtxDep) -> None:
+    def delete_project(project_id: str, ctx: WriteCtxDep) -> None:
         container.projects.delete_project(project_id, ctx)
 
     # --- Documents & Revisions ---
@@ -237,7 +388,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         status_code=201,
     )
     def create_document(
-        project_id: str, body: DocumentCreateRequest, ctx: CtxDep
+        project_id: str, body: DocumentCreateRequest, ctx: WriteCtxDep
     ) -> DocumentResponse:
         return _to_doc_dto(
             container.documents.create_document(project_id, body.kind, body.name, body.content, ctx)
@@ -249,7 +400,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.patch("/api/v1/documents/{document_id}", response_model=DocumentResponse)
     def save_document(
-        document_id: str, body: DocumentSaveRequest, ctx: CtxDep
+        document_id: str, body: DocumentSaveRequest, ctx: WriteCtxDep
     ) -> DocumentResponse:
         return _to_doc_dto(
             container.documents.save_document(
@@ -265,7 +416,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.post("/api/v1/documents/{document_id}/commands", response_model=DocumentResponse)
     def apply_commands(
-        document_id: str, body: DocumentCommandRequest, ctx: CtxDep
+        document_id: str, body: DocumentCommandRequest, ctx: WriteCtxDep
     ) -> DocumentResponse:
         return _to_doc_dto(
             container.documents.apply_document_command(
@@ -279,7 +430,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         )
 
     @app.delete("/api/v1/documents/{document_id}", status_code=204)
-    def delete_document(document_id: str, ctx: CtxDep) -> None:
+    def delete_document(document_id: str, ctx: WriteCtxDep) -> None:
         container.documents.delete_document(document_id, ctx)
 
     @app.get(
@@ -302,7 +453,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         response_model=DocumentResponse,
     )
     def restore_revision(
-        document_id: str, revision: int, body: DocumentRestoreRequest, ctx: CtxDep
+        document_id: str, revision: int, body: DocumentRestoreRequest, ctx: WriteCtxDep
     ) -> DocumentResponse:
         return _to_doc_dto(
             container.documents.restore_revision(
@@ -312,6 +463,130 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 ctx=ctx,
                 message=body.message,
             )
+        )
+
+    # --- Libraries & Built-in Examples ---
+    @app.get("/api/v1/libraries")
+    def list_libraries(ctx: CtxDep) -> list[dict[str, str]]:
+        _ = ctx
+        return container.libraries.list_libraries()
+
+    @app.get("/api/v1/libraries/items", response_model=list[LibraryItemResponse])
+    def list_library_items(
+        ctx: CtxDep,
+        q: str = Query(default=""),
+        category: str | None = Query(default=None),
+    ) -> list[LibraryItemResponse]:
+        _ = ctx
+        return [
+            LibraryItemResponse(
+                id=item.id,
+                libraryId=item.library_id,
+                kind=item.kind,
+                category=item.category,
+                name=item.name,
+                description=item.description,
+                source=item.source,
+                license=item.license,
+                data=item.data,
+            )
+            for item in container.libraries.search_items(q, category)
+        ]
+
+    @app.get("/api/v1/examples", response_model=list[ExampleSummaryResponse])
+    def list_examples(ctx: CtxDep) -> list[ExampleSummaryResponse]:
+        _ = ctx
+        return [
+            ExampleSummaryResponse(
+                id=ex.id,
+                name=ex.name,
+                description=ex.description,
+                simulationConfigCount=len(ex.simulation_configs),
+            )
+            for ex in container.libraries.list_examples()
+        ]
+
+    @app.post(
+        "/api/v1/projects/{project_id}/examples/{example_id}",
+        response_model=ExampleImportResponse,
+        status_code=201,
+    )
+    def import_example(project_id: str, example_id: str, ctx: CtxDep) -> ExampleImportResponse:
+        sch, cfgs = container.simulations.import_example_into_project(project_id, example_id, ctx)
+        return ExampleImportResponse(
+            schematic=_to_doc_dto(sch),
+            simulationConfigs=[_to_doc_dto(c) for c in cfgs],
+        )
+
+    # --- Validation & Simulations ---
+    @app.post("/api/v1/documents/{document_id}/validate")
+    def validate_document(
+        document_id: str,
+        ctx: CtxDep,
+        body: ValidateDocumentRequest | None = None,
+    ) -> dict[str, Any]:
+        req = body or ValidateDocumentRequest()
+        return container.simulations.validate_document(
+            document_id, ctx, sim_config=req.simConfig, engine_id=req.engine
+        )
+
+    @app.post("/api/v1/simulations", response_model=SimulationJobResponse, status_code=201)
+    def create_simulation(body: SimulationCreateRequest, ctx: CtxDep) -> SimulationJobResponse:
+        job = container.simulations.submit_simulation(
+            document_id=body.documentId,
+            config=body.config,
+            ctx=ctx,
+            config_doc_id=body.configDocId,
+        )
+        return _to_sim_dto(job, container.simulations.get_job_metadata(job))
+
+    @app.get(
+        "/api/v1/documents/{document_id}/simulations", response_model=list[SimulationJobResponse]
+    )
+    def list_document_simulations(document_id: str, ctx: CtxDep) -> list[SimulationJobResponse]:
+        return [
+            _to_sim_dto(j, container.simulations.get_job_metadata(j))
+            for j in container.simulations.list_jobs(document_id, ctx)
+        ]
+
+    @app.get("/api/v1/simulations/{job_id}", response_model=SimulationJobResponse)
+    def get_simulation(job_id: str, ctx: CtxDep) -> SimulationJobResponse:
+        job = container.simulations.get_job(job_id, ctx)
+        return _to_sim_dto(job, container.simulations.get_job_metadata(job))
+
+    @app.get("/api/v1/simulations/{job_id}/artifacts")
+    def get_simulation_artifacts(job_id: str, ctx: CtxDep) -> dict[str, Any]:
+        return container.simulations.get_job_artifacts(job_id, ctx)
+
+    @app.get("/api/v1/simulations/{job_id}/waves")
+    def get_simulation_waves(
+        job_id: str,
+        ctx: CtxDep,
+        channels: str | None = Query(default=None),
+        x_min: float | None = Query(default=None),
+        x_max: float | None = Query(default=None),
+        max_points: int = Query(default=2000, ge=10, le=20000),
+    ) -> dict[str, Any]:
+        chan_list = [c.strip() for c in channels.split(",") if c.strip()] if channels else None
+        return container.simulations.get_waves(
+            job_id=job_id,
+            ctx=ctx,
+            channels=chan_list,
+            x_min=x_min,
+            x_max=x_max,
+            max_points=max_points,
+        )
+
+    @app.post("/api/v1/simulations/{job_id}/measure")
+    def measure_simulation(
+        job_id: str, body: SimulationMeasureRequest, ctx: CtxDep
+    ) -> dict[str, Any]:
+        return container.simulations.measure_channel(
+            job_id=job_id,
+            channel=body.channel,
+            ctx=ctx,
+            x_min=body.xMin,
+            x_max=body.xMax,
         )
 
     # --- Plugins ---

@@ -18,6 +18,8 @@ jobs:
       - uses: astral-sh/setup-uv@v5
         with:
           python-version: "3.12"
+      - name: Install ngspice for golden simulation tests
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ngspice
       - name: Install dependencies
         run: |
           pnpm install --frozen-lockfile
@@ -25,9 +27,9 @@ jobs:
       - name: Verify schema codegen has no diff
         run: ./scripts/codegen.sh --check
       - name: Python lint (ruff)
-        run: uv run ruff check apps/server plugins/example-noop
+        run: uv run ruff check apps/server plugins
       - name: Python strict typecheck (mypy)
-        run: uv run mypy schema/generated/python apps/server/src apps/server/tests plugins/example-noop
+        run: uv run mypy schema/generated/python apps/server/src apps/server/tests plugins
       - name: Python unit, golden contract, plugin & API tests (pytest)
         run: uv run pytest -v
 

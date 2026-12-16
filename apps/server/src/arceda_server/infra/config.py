@@ -24,9 +24,19 @@ class Settings(BaseSettings):
     single_user_owner_id: str = Field(default="local-owner")
     single_user_password_hash: str = Field(default="")
     session_secret: str = Field(default="dev-insecure-session-secret-change-in-prod")
+    cookie_secure: bool = Field(default=False)
     allowed_origins: list[str] = Field(
         default_factory=lambda: ["http://localhost:5173", "http://127.0.0.1:5173"]
     )
 
     autosave_merge_window_sec: int = Field(default=300)
     autosave_max_count: int = Field(default=20)
+
+    sim_executor: Literal["local", "celery"] = Field(
+        default="local",
+        description="Use 'celery' in Compose/multi-node; 'local' runs sandbox in-process.",
+    )
+    sim_timeout_sec: int = Field(default=60, ge=1, le=300)
+    sim_memory_mb: int = Field(default=512, ge=64, le=8192)
+    sim_retention_days: int = Field(default=30, ge=1)
+    sim_max_per_project: int = Field(default=50, ge=1)

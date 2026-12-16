@@ -1,19 +1,49 @@
-import type { Point, SchematicDocument } from "@arceda/schema";
+import { transformPinToUm, umToMm } from "@arceda/core";
+import type {
+  GraphicPrimitive,
+  Point,
+  RotationDeg,
+  SchematicDocument,
+  SymbolDefinition,
+} from "@arceda/schema";
 import { Camera, snapToGridMm } from "./camera.js";
+import { buildOrthogonalWirePoints } from "./hitTest.js";
+import { SchematicSpatialIndex } from "./spatialIndex.js";
+
+export interface OverlayState {
+  cursorWorld: Point | null;
+  selectedIds: ReadonlySet<string>;
+  marqueeRect: { start: Point; end: Point } | null;
+  wireStart: Point | null;
+  wireHorizontalFirst: boolean;
+  placingSymbol: SymbolDefinition | null;
+  placingRotation: RotationDeg;
+}
 
 export interface RendererPort {
   setDocument(doc: SchematicDocument | null): void;
-  setCursorWorld(pt: Point | null): void;
+  setOverlayState(patch: Partial<OverlayState>): void;
   resize(widthPx: number, heightPx: number, dpr: number): void;
   invalidateStatic(): void;
   invalidateOverlay(): void;
   dispose(): void;
 }
 
+function transformLocalPoint(
+  origin: Point,
+  rotation: RotationDeg,
+  mirrorX: boolean,
+  mirrorY: boolean,
+  localPt: Point,
+): Point {
+  const um = transformPinToUm(origin, rotation, mirrorX, mirrorY, localPt);
+  return { x: umToMm(um.x), y: umToMm(um.y) };
+}
+
 /**
  * Dual-layer Canvas 2D renderer (independent of React):
- *  - staticCanvas: adaptive mm grid + wires + symbols + junctions + labels
- *  - overlayCanvas: high-frequency cursor crosshair & snapped grid indicator
+ *  - staticCanvas: adaptive mm grid + wires + real symbol graphics + pins + junctions + labels + directives
+ *  - overlayCanvas: crosshair, snap marker, ghost placement symbol, live orthogonal wire preview
  */
 export class DualLayerCanvasRenderer implements RendererPort {
   readonly camera: Camera;
@@ -23,7 +53,16 @@ export class DualLayerCanvasRenderer implements RendererPort {
   private readonly overlayCtx: CanvasRenderingContext2D;
 
   private doc: SchematicDocument | null = null;
-  private cursorWorld: Point | null = null;
+  private readonly spatialIndex = new SchematicSpatialIndex();
+  private overlay: OverlayState = {
+    cursorWorld: null,
+    selectedIds: new Set<string>(),
+    marqueeRect: null,
+    wireStart: null,
+    wireHorizontalFirst: true,
+    placingSymbol: null,
+    placingRotation: 0,
+  };
   private widthPx = 800;
   private heightPx = 600;
   private dpr = 1;
@@ -36,7 +75,7 @@ export class DualLayerCanvasRenderer implements RendererPort {
   constructor(
     staticCanvas: HTMLCanvasElement,
     overlayCanvas: HTMLCanvasElement,
-    camera = new Camera(),
+    camera = new Camera(100, 80, 12),
   ) {
     this.camera = camera;
     this.staticCanvas = staticCanvas;
@@ -52,11 +91,21 @@ export class DualLayerCanvasRenderer implements RendererPort {
 
   setDocument(doc: SchematicDocument | null): void {
     this.doc = doc;
+    this.spatialIndex.rebuild(doc);
     this.invalidateStatic();
   }
 
-  setCursorWorld(pt: Point | null): void {
-    this.cursorWorld = pt;
+  getSpatialIndex(): SchematicSpatialIndex {
+    return this.spatialIndex;
+  }
+
+  setOverlayState(patch: Partial<OverlayState>): void {
+    const selChanged =
+      patch.selectedIds !== undefined && patch.selectedIds !== this.overlay.selectedIds;
+    this.overlay = { ...this.overlay, ...patch };
+    if (selChanged) {
+      this.invalidateStatic();
+    }
     this.invalidateOverlay();
   }
 
@@ -107,6 +156,111 @@ export class DualLayerCanvasRenderer implements RendererPort {
     });
   }
 
+  private drawPrimitive(
+    ctx: CanvasRenderingContext2D,
+    prim: GraphicPrimitive,
+    origin: Point,
+    rotation: RotationDeg,
+    mirrorX: boolean,
+    mirrorY: boolean,
+    strokeColor: string,
+  ): void {
+    ctx.strokeStyle = strokeColor;
+    ctx.fillStyle = strokeColor;
+    const tx = (p: Point) =>
+      this.camera.worldToScreen(transformLocalPoint(origin, rotation, mirrorX, mirrorY, p));
+
+    switch (prim.kind) {
+      case "polyline": {
+        ctx.lineWidth = Math.max(1.4, (prim.strokeWidth ?? 0.254) * this.camera.scale);
+        ctx.beginPath();
+        const first = tx(prim.points[0]);
+        ctx.moveTo(first.x, first.y);
+        for (let i = 1; i < prim.points.length; i++) {
+          const sp = tx(prim.points[i]!);
+          ctx.lineTo(sp.x, sp.y);
+        }
+        if (prim.fill) ctx.fill();
+        ctx.stroke();
+        return;
+      }
+      case "rect": {
+        ctx.lineWidth = Math.max(1.4, (prim.strokeWidth ?? 0.254) * this.camera.scale);
+        const corners: Point[] = [
+          { x: prim.x, y: prim.y },
+          { x: prim.x + prim.width, y: prim.y },
+          { x: prim.x + prim.width, y: prim.y + prim.height },
+          { x: prim.x, y: prim.y + prim.height },
+        ];
+        const sCorners = corners.map(tx);
+        ctx.beginPath();
+        ctx.moveTo(sCorners[0]!.x, sCorners[0]!.y);
+        for (let i = 1; i < sCorners.length; i++) {
+          ctx.lineTo(sCorners[i]!.x, sCorners[i]!.y);
+        }
+        ctx.closePath();
+        if (prim.fill) ctx.fill();
+        ctx.stroke();
+        return;
+      }
+      case "circle": {
+        ctx.lineWidth = Math.max(1.4, (prim.strokeWidth ?? 0.254) * this.camera.scale);
+        const c = tx(prim.center);
+        ctx.beginPath();
+        ctx.arc(c.x, c.y, prim.radius * this.camera.scale, 0, Math.PI * 2);
+        if (prim.fill) ctx.fill();
+        ctx.stroke();
+        return;
+      }
+      case "arc": {
+        ctx.lineWidth = Math.max(1.4, (prim.strokeWidth ?? 0.254) * this.camera.scale);
+        const c = tx(prim.center);
+        const radOffset = (rotation * Math.PI) / 180;
+        ctx.beginPath();
+        ctx.arc(
+          c.x,
+          c.y,
+          prim.radius * this.camera.scale,
+          (prim.startAngle * Math.PI) / 180 + radOffset,
+          (prim.endAngle * Math.PI) / 180 + radOffset,
+        );
+        ctx.stroke();
+        return;
+      }
+      case "text": {
+        const sp = tx(prim.at);
+        const pxSize = Math.max(9, Math.round((prim.size ?? 1.27) * this.camera.scale * 0.85));
+        ctx.font = `600 ${pxSize}px ui-monospace, SFMono-Regular, monospace`;
+        ctx.fillText(prim.text, sp.x, sp.y);
+        return;
+      }
+    }
+  }
+
+  private drawSymbol(
+    ctx: CanvasRenderingContext2D,
+    sym: SymbolDefinition,
+    origin: Point,
+    rotation: RotationDeg,
+    mirrorX: boolean,
+    mirrorY: boolean,
+    strokeColor: string,
+    pinColor: string,
+  ): void {
+    for (const prim of sym.graphics) {
+      this.drawPrimitive(ctx, prim, origin, rotation, mirrorX, mirrorY, strokeColor);
+    }
+    ctx.fillStyle = pinColor;
+    for (const pin of sym.pins) {
+      const sp = this.camera.worldToScreen(
+        transformLocalPoint(origin, rotation, mirrorX, mirrorY, pin.at),
+      );
+      ctx.beginPath();
+      ctx.arc(sp.x, sp.y, Math.max(2.2, 0.28 * this.camera.scale), 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+
   private renderStaticLayer(): void {
     const ctx = this.staticCtx;
     ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
@@ -117,13 +271,26 @@ export class DualLayerCanvasRenderer implements RendererPort {
     if (!this.doc) return;
     const sheet = this.doc.sheets[0];
 
+    // Viewport culling via rbush R-Tree so 5k+ schematics only draw visible items
+    const viewRect = this.camera.getVisibleWorldRect(this.widthPx, this.heightPx);
+    const padMm = 10;
+    const visibleIds = new Set(
+      this.spatialIndex
+        .queryRect(
+          { x: viewRect.minX - padMm, y: viewRect.minY - padMm },
+          { x: viewRect.maxX + padMm, y: viewRect.maxY + padMm },
+        )
+        .map((e) => e.id),
+    );
+
     // Wires
-    ctx.strokeStyle = "#38bdf8";
-    ctx.lineWidth = Math.max(1.5, 0.254 * this.camera.scale);
     ctx.lineCap = "round";
     ctx.lineJoin = "round";
     for (const wire of sheet.wires) {
-      if (wire.points.length < 2) continue;
+      if (!visibleIds.has(wire.id) || wire.points.length < 2) continue;
+      const isSelected = this.overlay.selectedIds.has(wire.id);
+      ctx.strokeStyle = isSelected ? "#f472b6" : "#38bdf8";
+      ctx.lineWidth = Math.max(isSelected ? 2.8 : 1.7, 0.254 * this.camera.scale);
       ctx.beginPath();
       const first = this.camera.worldToScreen(wire.points[0]);
       ctx.moveTo(first.x, first.y);
@@ -135,54 +302,81 @@ export class DualLayerCanvasRenderer implements RendererPort {
     }
 
     // Junctions
-    ctx.fillStyle = "#38bdf8";
     for (const junc of sheet.junctions) {
+      if (!visibleIds.has(junc.id)) continue;
       const sp = this.camera.worldToScreen(junc.at);
+      ctx.fillStyle = this.overlay.selectedIds.has(junc.id) ? "#f472b6" : "#38bdf8";
       ctx.beginPath();
-      ctx.arc(sp.x, sp.y, Math.max(3, 0.45 * this.camera.scale), 0, Math.PI * 2);
+      ctx.arc(sp.x, sp.y, Math.max(3.2, 0.42 * this.camera.scale), 0, Math.PI * 2);
       ctx.fill();
     }
 
-    // Components (symbol bounding box + pins + ref/value)
+    // Components
     for (const comp of sheet.components) {
+      if (!visibleIds.has(comp.id)) continue;
       const sym = this.doc.libSymbols[comp.symbol];
-      const center = this.camera.worldToScreen(comp.at);
-      const boxHalf = 2.54 * this.camera.scale;
+      const isSelected = this.overlay.selectedIds.has(comp.id);
+      const stroke = isSelected
+        ? "#f472b6"
+        : comp.excludeFromSim
+          ? "#64748b"
+          : "#fbbf24";
+      const pinColor = isSelected ? "#f472b6" : "#f43f5e";
 
-      ctx.strokeStyle = "#fbbf24";
-      ctx.lineWidth = 1.5;
-      ctx.strokeRect(center.x - boxHalf, center.y - boxHalf * 0.6, boxHalf * 2, boxHalf * 1.2);
-
-      ctx.fillStyle = "#fde68a";
-      ctx.font = "12px ui-monospace, SFMono-Regular, monospace";
-      ctx.fillText(comp.ref, center.x - boxHalf, center.y - boxHalf * 0.6 - 5);
-      if (comp.properties["value"]) {
-        ctx.fillStyle = "#94a3b8";
-        ctx.fillText(comp.properties["value"], center.x - boxHalf, center.y + boxHalf * 0.6 + 13);
+      if (sym && sym.graphics.length > 0) {
+        this.drawSymbol(
+          ctx,
+          sym,
+          comp.at,
+          comp.rotation,
+          comp.mirrorX,
+          comp.mirrorY,
+          stroke,
+          pinColor,
+        );
+      } else {
+        const center = this.camera.worldToScreen(comp.at);
+        const half = 2.54 * this.camera.scale;
+        ctx.strokeStyle = stroke;
+        ctx.lineWidth = 1.5;
+        ctx.strokeRect(center.x - half, center.y - half * 0.6, half * 2, half * 1.2);
       }
 
-      if (sym) {
-        ctx.fillStyle = "#f43f5e";
-        for (const pin of sym.pins) {
-          const px = comp.at.x + pin.at.x;
-          const py = comp.at.y + pin.at.y;
-          const sp = this.camera.worldToScreen({ x: px, y: py });
-          ctx.beginPath();
-          ctx.arc(sp.x, sp.y, 3, 0, Math.PI * 2);
-          ctx.fill();
+      const center = this.camera.worldToScreen(comp.at);
+      if (!sym?.isPowerSymbol) {
+        ctx.font = "600 11px ui-monospace, SFMono-Regular, monospace";
+        ctx.fillStyle = isSelected ? "#f9a8d4" : "#fde68a";
+        ctx.fillText(comp.ref, center.x + 10, center.y - 12);
+        const val = comp.properties["value"];
+        if (val) {
+          ctx.fillStyle = "#94a3b8";
+          ctx.fillText(val, center.x + 10, center.y + 20);
         }
       }
     }
 
     // Net Labels
-    ctx.font = "12px ui-monospace, SFMono-Regular, monospace";
+    ctx.font = "600 11px ui-monospace, SFMono-Regular, monospace";
     for (const label of sheet.labels) {
+      if (!visibleIds.has(label.id)) continue;
       const sp = this.camera.worldToScreen(label.at);
-      ctx.fillStyle = "#4ade80";
+      const isSelected = this.overlay.selectedIds.has(label.id);
+      ctx.fillStyle = isSelected ? "#f472b6" : "#4ade80";
       ctx.beginPath();
-      ctx.arc(sp.x, sp.y, 2.5, 0, Math.PI * 2);
+      ctx.arc(sp.x, sp.y, 2.8, 0, Math.PI * 2);
       ctx.fill();
-      ctx.fillText(label.name, sp.x + 5, sp.y - 4);
+      ctx.fillText(label.name, sp.x + 5, sp.y - 5);
+    }
+
+    // SPICE Directives
+    ctx.font = "11px ui-monospace, SFMono-Regular, monospace";
+    for (const dir of sheet.directives) {
+      if (!visibleIds.has(dir.id)) continue;
+      const sp = this.camera.worldToScreen(dir.at);
+      ctx.fillStyle = dir.enabled === false ? "#475569" : "#c084fc";
+      dir.text.split("\n").forEach((line, idx) => {
+        ctx.fillText(line, sp.x, sp.y + idx * 14);
+      });
     }
   }
 
@@ -204,7 +398,6 @@ export class DualLayerCanvasRenderer implements RendererPort {
       }
     }
 
-    // Origin axes
     const origin = this.camera.worldToScreen({ x: 0, y: 0 });
     ctx.strokeStyle = "#334155";
     ctx.lineWidth = 1;
@@ -221,11 +414,29 @@ export class DualLayerCanvasRenderer implements RendererPort {
     ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
     ctx.clearRect(0, 0, this.widthPx, this.heightPx);
 
-    if (!this.cursorWorld) return;
-    const snapped = snapToGridMm(this.cursorWorld, this.gridMm);
+    // Marquee selection rectangle
+    if (this.overlay.marqueeRect) {
+      const a = this.camera.worldToScreen(this.overlay.marqueeRect.start);
+      const b = this.camera.worldToScreen(this.overlay.marqueeRect.end);
+      const rx = Math.min(a.x, b.x);
+      const ry = Math.min(a.y, b.y);
+      const rw = Math.abs(b.x - a.x);
+      const rh = Math.abs(b.y - a.y);
+      ctx.fillStyle = "rgba(56, 189, 248, 0.14)";
+      ctx.fillRect(rx, ry, rw, rh);
+      ctx.strokeStyle = "#38bdf8";
+      ctx.setLineDash([4, 3]);
+      ctx.lineWidth = 1.2;
+      ctx.strokeRect(rx, ry, rw, rh);
+      ctx.setLineDash([]);
+    }
+
+    if (!this.overlay.cursorWorld) return;
+    const snapped = snapToGridMm(this.overlay.cursorWorld, this.gridMm);
     const sp = this.camera.worldToScreen(snapped);
 
-    ctx.strokeStyle = "rgba(56, 189, 248, 0.35)";
+    // Crosshair
+    ctx.strokeStyle = "rgba(56, 189, 248, 0.25)";
     ctx.lineWidth = 1;
     ctx.beginPath();
     ctx.moveTo(sp.x, 0);
@@ -234,7 +445,47 @@ export class DualLayerCanvasRenderer implements RendererPort {
     ctx.lineTo(this.widthPx, sp.y);
     ctx.stroke();
 
+    // Orthogonal wire preview
+    if (this.overlay.wireStart) {
+      const pts = buildOrthogonalWirePoints(
+        this.overlay.wireStart,
+        snapped,
+        this.overlay.wireHorizontalFirst,
+      );
+      ctx.strokeStyle = "#38bdf8";
+      ctx.setLineDash([5, 4]);
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      const first = this.camera.worldToScreen(pts[0]);
+      ctx.moveTo(first.x, first.y);
+      for (let i = 1; i < pts.length; i++) {
+        const p = this.camera.worldToScreen(pts[i]!);
+        ctx.lineTo(p.x, p.y);
+      }
+      ctx.stroke();
+      ctx.setLineDash([]);
+    }
+
+    // Ghost symbol placement preview
+    if (this.overlay.placingSymbol) {
+      ctx.save();
+      ctx.globalAlpha = 0.7;
+      this.drawSymbol(
+        ctx,
+        this.overlay.placingSymbol,
+        snapped,
+        this.overlay.placingRotation,
+        false,
+        false,
+        "#38bdf8",
+        "#f43f5e",
+      );
+      ctx.restore();
+    }
+
+    // Snap dot
     ctx.strokeStyle = "#38bdf8";
+    ctx.lineWidth = 1.5;
     ctx.beginPath();
     ctx.arc(sp.x, sp.y, 4, 0, Math.PI * 2);
     ctx.stroke();

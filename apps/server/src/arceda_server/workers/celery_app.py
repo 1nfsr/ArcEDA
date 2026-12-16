@@ -22,5 +22,12 @@ celery_app.conf.update(
         "arceda.sim.analog.*": {"queue": "sim.analog"},
         "arceda.sim.digital.*": {"queue": "sim.digital"},
         "arceda.pcb.kicad.*": {"queue": "pcb.kicad"},
+        "arceda.sim.cleanup_expired": {"queue": "sim.analog"},
+    },
+    beat_schedule={
+        "cleanup-expired-simulations": {
+            "task": "arceda.sim.cleanup_expired",
+            "schedule": 6 * 3600.0,
+        }
     },
 )

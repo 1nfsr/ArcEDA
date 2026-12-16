@@ -27,7 +27,13 @@ exclude = ["schema/generated", "apps/server/src/arceda_server/generated"]
 select = ["E", "F", "I", "UP", "B", "SIM"]
 
 [tool.ruff.lint.isort]
-known-first-party = ["arceda_server", "arceda_example_noop", "schema"]
+known-first-party = [
+    "arceda_server",
+    "arceda_example_noop",
+    "arceda_library_builtin",
+    "arceda_spice_ngspice",
+    "schema",
+]
 
 [tool.mypy]
 python_version = "3.12"
@@ -35,7 +41,13 @@ strict = true
 warn_unused_ignores = true
 explicit_package_bases = true
 namespace_packages = true
-mypy_path = [".", "apps/server/src", "plugins/example-noop"]
+mypy_path = [
+    ".",
+    "apps/server/src",
+    "plugins/example-noop",
+    "plugins/library-builtin",
+    "plugins/spice-ngspice",
+]
 
 [[tool.mypy.overrides]]
 module = ["celery.*", "redis.*"]

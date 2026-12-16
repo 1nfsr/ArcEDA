@@ -5,6 +5,8 @@ requires-python = ">=3.12, <3.14"
 [manifest]
 members = [
     "arceda-plugin-example-noop",
+    "arceda-plugin-library-builtin",
+    "arceda-plugin-spice-ngspice",
     "arceda-server",
     "arceda-workspace",
 ]
@@ -70,6 +72,16 @@ wheels = [
 name = "arceda-plugin-example-noop"
 version = "0.1.0"
 source = { editable = "plugins/example-noop" }
+
+[[package]]
+name = "arceda-plugin-library-builtin"
+version = "0.1.0"
+source = { editable = "plugins/library-builtin" }
+
+[[package]]
+name = "arceda-plugin-spice-ngspice"
+version = "0.1.0"
+source = { editable = "plugins/spice-ngspice" }
 
 [[package]]
 name = "arceda-server"

@@ -1,0 +1,12 @@
+id = "arceda.spice-ngspice"
+name = "ArcEDA ngspice Analog Engine"
+version = "0.1.0"
+api_version = "0.1"
+kind = ["simulation-engine", "netlist-exporter"]
+entry = "arceda_spice_ngspice:register"
+description = "ngspice SPICE netlist exporter, sandboxed OP/DC/AC/TRAN execution, raw parser, and structured diagnostics."
+capabilities = ["simulation", "netlist"]
+
+[config_schema]
+type = "object"
+additionalProperties = false

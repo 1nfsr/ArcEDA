@@ -86,3 +86,91 @@ class PluginResponse(BaseModel):
     status: str
     error: str | None = None
     registeredExtensions: list[str] = Field(default_factory=list)
+
+
+class LibraryItemResponse(BaseModel):
+    id: str
+    libraryId: str
+    kind: str
+    category: str
+    name: str
+    description: str
+    source: str
+    license: str
+    data: dict[str, Any]
+
+
+class ExampleSummaryResponse(BaseModel):
+    id: str
+    name: str
+    description: str
+    simulationConfigCount: int
+
+
+class ExampleImportResponse(BaseModel):
+    schematic: DocumentResponse
+    simulationConfigs: list[DocumentResponse]
+
+
+class ValidateDocumentRequest(BaseModel):
+    simConfig: dict[str, Any] | None = None
+    engine: str = "arceda.spice-ngspice"
+
+
+class SimulationCreateRequest(BaseModel):
+    documentId: str
+    config: dict[str, Any]
+    configDocId: str | None = None
+
+
+class SimulationMeasureRequest(BaseModel):
+    channel: str
+    xMin: float | None = None
+    xMax: float | None = None
+
+
+class SimulationJobResponse(BaseModel):
+    id: str
+    projectId: str
+    documentId: str
+    configDocId: str | None = None
+    engine: str
+    engineVersion: str
+    config: dict[str, Any]
+    status: str
+    error: str | None = None
+    createdAt: datetime
+    startedAt: datetime | None = None
+    finishedAt: datetime | None = None
+    waveformMetadata: dict[str, Any] | None = None
+
+
+class LoginRequest(BaseModel):
+    password: str = Field(min_length=1)
+
+
+class AuthMeResponse(BaseModel):
+    authMode: str
+    authenticated: bool
+    actorId: str | None = None
+    ownerId: str | None = None
+    scopes: list[str] = Field(default_factory=list)
+
+
+class ApiTokenCreateRequest(BaseModel):
+    name: str = Field(min_length=1, max_length=128)
+    scope: Literal["read", "write"] = "read"
+    expiresInDays: int | None = Field(default=None, ge=1, le=3650)
+
+
+class ApiTokenResponse(BaseModel):
+    id: str
+    name: str
+    scope: str
+    lastUsedAt: datetime | None = None
+    expiresAt: datetime | None = None
+    createdAt: datetime
+
+
+class ApiTokenCreatedResponse(ApiTokenResponse):
+    token: str

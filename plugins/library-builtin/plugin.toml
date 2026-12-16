@@ -1,0 +1,12 @@
+id = "arceda.library-builtin"
+name = "ArcEDA Built-in Analog Library"
+version = "0.1.0"
+api_version = "0.1"
+kind = ["library-provider"]
+entry = "arceda_library_builtin:register"
+description = "Original built-in analog symbol library, default SPICE models, and classic example circuits."
+capabilities = ["library", "examples"]
+
+[config_schema]
+type = "object"
+additionalProperties = false

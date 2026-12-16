@@ -7,6 +7,9 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Literal, Protocol
 
+from ..domain.netlist import NetlistIR, ValidationIssue
+from ..domain.waveform import WaveformDataset
+
 HOST_PLUGIN_API_VERSION = "0.1"
 HookHandler = Callable[[dict[str, Any]], None]
 PluginStatus = Literal["loaded", "disabled", "failed"]
@@ -34,20 +37,86 @@ class McpToolSpec:
     handler: Callable[..., Any]
 
 
+@dataclass(frozen=True, slots=True)
+class EngineInputFile:
+    filename: str
+    content: str
+
+
+@dataclass(frozen=True, slots=True)
+class EngineRunSpec:
+    executable: str  # whitelisted tool name, e.g. "ngspice"
+    argv: list[str]
+    timeout_sec: int = 60
+
+
+@dataclass(frozen=True, slots=True)
+class StructuredErrorHint:
+    code: str
+    message: str
+    suggestion: str
+
+
+@dataclass(frozen=True, slots=True)
+class LibraryItemSpec:
+    id: str
+    library_id: str
+    kind: Literal["symbol", "model"]
+    category: str
+    name: str
+    description: str
+    data: dict[str, Any]
+    source: str = "ArcEDA Built-in (Original)"
+    license: str = "MIT"
+
+
+@dataclass(frozen=True, slots=True)
+class ExampleCircuitSpec:
+    id: str
+    name: str
+    description: str
+    schematic: dict[str, Any]
+    simulation_configs: list[dict[str, Any]]
+
+
 class SimulationEnginePlugin(Protocol):
     id: str
     queue: str
     supported_analyses: set[str]
+
+    def validate(
+        self, netlist: NetlistIR, config: dict[str, Any], models: dict[str, str]
+    ) -> list[ValidationIssue]: ...
+
+    def build_input(
+        self, netlist: NetlistIR, config: dict[str, Any], models: dict[str, str]
+    ) -> list[EngineInputFile]: ...
+
+    def run_spec(self, workdir: Path, timeout_sec: int = 60) -> EngineRunSpec: ...
+
+    def parse_result(
+        self, workdir: Path, config: dict[str, Any], engine_version: str
+    ) -> WaveformDataset: ...
+
+    def parse_errors(self, stdout: str, stderr: str) -> list[StructuredErrorHint]: ...
 
 
 class NetlistExporterPlugin(Protocol):
     id: str
     format_name: str
 
+    def export_netlist(
+        self, netlist: NetlistIR, config: dict[str, Any] | None, models: dict[str, str]
+    ) -> str: ...
+
 
 class LibraryProviderPlugin(Protocol):
     id: str
     name: str
+
+    def list_items(self) -> list[LibraryItemSpec]: ...
+    def get_spice_models(self) -> dict[str, str]: ...
+    def list_examples(self) -> list[ExampleCircuitSpec]: ...
 
 
 class AppServicesPort(Protocol):

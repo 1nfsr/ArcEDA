@@ -1,0 +1,106 @@
+# Single-node production Compose with isolated worker-spice sandbox and optional S3/MinIO profile
+services:
+  proxy:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile.web
+    ports:
+      - "8080:80"
+    depends_on:
+      - api
+    networks:
+      - edge
+      - internal
+
+  api:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile.api
+    environment:
+      ARCEDA_DATABASE_URL: postgresql+psycopg://arceda:${POSTGRES_PASSWORD:-arceda}@postgres:5432/arceda
+      ARCEDA_REDIS_URL: redis://redis:6379/0
+      ARCEDA_STORAGE_DIR: /data/storage
+      ARCEDA_AUTH_MODE: ${ARCEDA_AUTH_MODE:-single_user}
+      ARCEDA_SESSION_SECRET: ${ARCEDA_SESSION_SECRET:-change-me-in-production}
+      ARCEDA_PLUGINS_DIRS: '["/app/plugins"]'
+    volumes:
+      - arceda_storage:/data/storage
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    networks:
+      - internal
+
+  worker-spice:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile.worker-spice
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=256m
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      ARCEDA_REDIS_URL: redis://redis:6379/0
+      ARCEDA_STORAGE_DIR: /data/storage
+    volumes:
+      - arceda_storage:/data/storage
+    depends_on:
+      redis:
+        condition: service_healthy
+    networks:
+      - sandbox
+
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: arceda
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-arceda}
+      POSTGRES_DB: arceda
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U arceda"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    networks:
+      - internal
+
+  redis:
+    image: redis:7-alpine
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    networks:
+      - internal
+      - sandbox
+
+  minio:
+    image: minio/minio:latest
+    profiles: ["s3"]
+    command: server /data --console-address ":9001"
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:-arceda}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:-arceda-change-me}
+    volumes:
+      - minio_data:/data
+    networks:
+      - internal
+      - sandbox
+
+networks:
+  edge:
+  internal:
+    internal: true
+  sandbox:
+    internal: true
+
+volumes:
+  pgdata:
+  arceda_storage:
+  minio_data:

@@ -1,0 +1,26 @@
+{
+  "name": "arceda-monorepo",
+  "version": "0.1.0",
+  "private": true,
+  "packageManager": "pnpm@12.29.0",
+  "scripts": {
+    "codegen": "bash scripts/codegen.sh",
+    "codegen:check": "bash scripts/codegen.sh --check",
+    "dev:web": "pnpm --filter @arceda/web dev",
+    "build": "pnpm -r build",
+    "typecheck": "pnpm -r typecheck",
+    "test": "pnpm -r test",
+    "lint": "eslint packages apps/web/src",
+    "format:check": "prettier --check \"packages/**/*.{ts,tsx,json}\" \"apps/web/src/**/*.{ts,tsx,css}\" \"schema/**/*.json\""
+  },
+  "devDependencies": {
+    "@eslint/js": "^9.39.0",
+    "@types/node": "^22.15.0",
+    "eslint": "^9.39.0",
+    "json-schema-to-typescript": "^15.0.4",
+    "prettier": "^3.6.2",
+    "typescript": "^5.8.3",
+    "typescript-eslint": "^8.46.0",
+    "vitest": "^3.2.4"
+  }
+}

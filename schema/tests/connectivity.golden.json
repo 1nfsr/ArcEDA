@@ -1,0 +1,338 @@
+{
+  "version": 1,
+  "cases": [
+    {
+      "name": "basic_rc_with_gnd_and_labels",
+      "description": "Wire endpoints, pins, power GND->0, and case-insensitive net label connection",
+      "document": {
+        "schemaVersion": 1,
+        "kind": "schematic",
+        "id": "doc-rc",
+        "name": "RC Filter",
+        "units": "mm",
+        "libSymbols": {
+          "builtin:R": {
+            "id": "builtin:R",
+            "name": "Resistor",
+            "sourceVersion": "1.0.0",
+            "referencePrefix": "R",
+            "pins": [
+              { "number": "1", "name": "~", "at": { "x": -3.81, "y": 0 }, "orientation": 0, "length": 1.27, "electricalType": "passive" },
+              { "number": "2", "name": "~", "at": { "x": 3.81, "y": 0 }, "orientation": 180, "length": 1.27, "electricalType": "passive" }
+            ],
+            "graphics": []
+          },
+          "builtin:C": {
+            "id": "builtin:C",
+            "name": "Capacitor",
+            "sourceVersion": "1.0.0",
+            "referencePrefix": "C",
+            "pins": [
+              { "number": "1", "name": "~", "at": { "x": 0, "y": -3.81 }, "orientation": 90, "length": 1.27, "electricalType": "passive" },
+              { "number": "2", "name": "~", "at": { "x": 0, "y": 3.81 }, "orientation": 270, "length": 1.27, "electricalType": "passive" }
+            ],
+            "graphics": []
+          },
+          "builtin:GND": {
+            "id": "builtin:GND",
+            "name": "GND",
+            "sourceVersion": "1.0.0",
+            "referencePrefix": "#PWR",
+            "isPowerSymbol": true,
+            "powerNetName": "GND",
+            "pins": [
+              { "number": "1", "name": "GND", "at": { "x": 0, "y": 0 }, "orientation": 270, "length": 0, "electricalType": "power_in" }
+            ],
+            "graphics": []
+          }
+        },
+        "sheets": [
+          {
+            "id": "sheet-1",
+            "name": "Sheet1",
+            "components": [
+              { "id": "c-r1", "symbol": "builtin:R", "unit": 1, "ref": "R1", "at": { "x": 13.81, "y": 10 }, "rotation": 0, "mirrorX": false, "mirrorY": false, "properties": { "value": "10k" } },
+              { "id": "c-c1", "symbol": "builtin:C", "unit": 1, "ref": "C1", "at": { "x": 20, "y": 13.81 }, "rotation": 0, "mirrorX": false, "mirrorY": false, "properties": { "value": "100n" } },
+              { "id": "c-gnd", "symbol": "builtin:GND", "unit": 1, "ref": "#PWR1", "at": { "x": 20, "y": 17.62 }, "rotation": 0, "mirrorX": false, "mirrorY": false, "properties": {} }
+            ],
+            "wires": [
+              { "id": "w-1", "points": [{ "x": 17.62, "y": 10 }, { "x": 20, "y": 10 }] }
+            ],
+            "labels": [
+              { "id": "l-in", "name": "VIN", "at": { "x": 10, "y": 10 }, "rotation": 0 },
+              { "id": "l-out1", "name": "vout", "at": { "x": 20, "y": 10 }, "rotation": 0 },
+              { "id": "l-out2", "name": "VOUT", "at": { "x": 30, "y": 10 }, "rotation": 0 }
+            ],
+            "junctions": [],
+            "directives": []
+          }
+        ]
+      },
+      "expected": {
+        "nets": [
+          {
+            "name": "GND",
+            "spiceNode": "0",
+            "isGround": true,
+            "aliases": [],
+            "nodes": [
+              { "ref": "#PWR1", "pinNumber": "1" },
+              { "ref": "C1", "pinNumber": "2" }
+            ]
+          },
+          {
+            "name": "VIN",
+            "spiceNode": "VIN",
+            "isGround": false,
+            "aliases": [],
+            "nodes": [
+              { "ref": "R1", "pinNumber": "1" }
+            ]
+          },
+          {
+            "name": "VOUT",
+            "spiceNode": "VOUT",
+            "isGround": false,
+            "aliases": [],
+            "nodes": [
+              { "ref": "C1", "pinNumber": "1" },
+              { "ref": "R1", "pinNumber": "2" }
+            ]
+          }
+        ],
+        "diagnostics": []
+      }
+    },
+    {
+      "name": "crossing_wires_without_and_with_junction",
+      "description": "Two crossing wires do not connect unless a junction exists at the intersection",
+      "document": {
+        "schemaVersion": 1,
+        "kind": "schematic",
+        "id": "doc-cross",
+        "name": "Crossing",
+        "units": "mm",
+        "libSymbols": {
+          "builtin:R": {
+            "id": "builtin:R",
+            "name": "Resistor",
+            "sourceVersion": "1.0.0",
+            "referencePrefix": "R",
+            "pins": [
+              { "number": "1", "name": "~", "at": { "x": 0, "y": 0 }, "orientation": 0, "length": 1.27, "electricalType": "passive" }
+            ],
+            "graphics": []
+          }
+        },
+        "sheets": [
+          {
+            "id": "sheet-1",
+            "components": [
+              { "id": "c-1", "symbol": "builtin:R", "unit": 1, "ref": "R1", "at": { "x": 0, "y": 5 }, "rotation": 0, "mirrorX": false, "mirrorY": false, "properties": {} },
+              { "id": "c-2", "symbol": "builtin:R", "unit": 1, "ref": "R2", "at": { "x": 5, "y": 0 }, "rotation": 0, "mirrorX": false, "mirrorY": false, "properties": {} },
+              { "id": "c-3", "symbol": "builtin:R", "unit": 1, "ref": "R3", "at": { "x": 20, "y": 5 }, "rotation": 0, "mirrorX": false, "mirrorY": false, "properties": {} },
+              { "id": "c-4", "symbol": "builtin:R", "unit": 1, "ref": "R4", "at": { "x": 25, "y": 0 }, "rotation": 0, "mirrorX": false, "mirrorY": false, "properties": {} }
+            ],
+            "wires": [
+              { "id": "w-h1", "points": [{ "x": 0, "y": 5 }, { "x": 10, "y": 5 }] },
+              { "id": "w-v1", "points": [{ "x": 5, "y": 0 }, { "x": 5, "y": 10 }] },
+              { "id": "w-h2", "points": [{ "x": 20, "y": 5 }, { "x": 30, "y": 5 }] },
+              { "id": "w-v2", "points": [{ "x": 25, "y": 0 }, { "x": 25, "y": 10 }] }
+            ],
+            "labels": [],
+            "junctions": [
+              { "id": "j-1", "at": { "x": 25, "y": 5 } }
+            ],
+            "directives": []
+          }
+        ]
+      },
+      "expected": {
+        "nets": [
+          {
+            "name": "N$1",
+            "spiceNode": "N$1",
+            "isGround": false,
+            "aliases": [],
+            "nodes": [{ "ref": "R1", "pinNumber": "1" }]
+          },
+          {
+            "name": "N$2",
+            "spiceNode": "N$2",
+            "isGround": false,
+            "aliases": [],
+            "nodes": [{ "ref": "R2", "pinNumber": "1" }]
+          },
+          {
+            "name": "N$3",
+            "spiceNode": "N$3",
+            "isGround": false,
+            "aliases": [],
+            "nodes": [
+              { "ref": "R3", "pinNumber": "1" },
+              { "ref": "R4", "pinNumber": "1" }
+            ]
+          }
+        ],
+        "diagnostics": []
+      }
+    },
+    {
+      "name": "t_touch_without_junction_emits_warning_and_does_not_connect",
+      "description": "Wire endpoint touching interior of another wire without a junction is not implicitly connected",
+      "document": {
+        "schemaVersion": 1,
+        "kind": "schematic",
+        "id": "doc-t",
+        "name": "T-Touch",
+        "units": "mm",
+        "libSymbols": {
+          "builtin:R": {
+            "id": "builtin:R",
+            "name": "Resistor",
+            "sourceVersion": "1.0.0",
+            "referencePrefix": "R",
+            "pins": [
+              { "number": "1", "name": "~", "at": { "x": 0, "y": 0 }, "orientation": 0, "length": 1.27, "electricalType": "passive" }
+            ],
+            "graphics": []
+          }
+        },
+        "sheets": [
+          {
+            "id": "sheet-1",
+            "components": [
+              { "id": "c-1", "symbol": "builtin:R", "unit": 1, "ref": "R1", "at": { "x": 0, "y": 5 }, "rotation": 0, "mirrorX": false, "mirrorY": false, "properties": {} },
+              { "id": "c-2", "symbol": "builtin:R", "unit": 1, "ref": "R2", "at": { "x": 5, "y": 10 }, "rotation": 0, "mirrorX": false, "mirrorY": false, "properties": {} }
+            ],
+            "wires": [
+              { "id": "w-main", "points": [{ "x": 0, "y": 5 }, { "x": 10, "y": 5 }] },
+              { "id": "w-branch", "points": [{ "x": 5, "y": 5 }, { "x": 5, "y": 10 }] }
+            ],
+            "labels": [],
+            "junctions": [],
+            "directives": []
+          }
+        ]
+      },
+      "expected": {
+        "nets": [
+          {
+            "name": "N$1",
+            "spiceNode": "N$1",
+            "isGround": false,
+            "aliases": [],
+            "nodes": [{ "ref": "R1", "pinNumber": "1" }]
+          },
+          {
+            "name": "N$2",
+            "spiceNode": "N$2",
+            "isGround": false,
+            "aliases": [],
+            "nodes": [{ "ref": "R2", "pinNumber": "1" }]
+          }
+        ],
+        "diagnostics": [
+          {
+            "severity": "warning",
+            "code": "implicit_t_without_junction"
+          }
+        ]
+      }
+    },
+    {
+      "name": "power_short_and_multi_label_conflict",
+      "description": "Shorting VCC and GND yields error; attaching IN and OUT labels to same net yields warning with lexicographic canonical name",
+      "document": {
+        "schemaVersion": 1,
+        "kind": "schematic",
+        "id": "doc-conflicts",
+        "name": "Conflicts",
+        "units": "mm",
+        "libSymbols": {
+          "builtin:GND": {
+            "id": "builtin:GND",
+            "name": "GND",
+            "sourceVersion": "1.0.0",
+            "referencePrefix": "#PWR",
+            "isPowerSymbol": true,
+            "powerNetName": "GND",
+            "pins": [
+              { "number": "1", "name": "GND", "at": { "x": 0, "y": 0 }, "orientation": 270, "length": 0, "electricalType": "power_in" }
+            ],
+            "graphics": []
+          },
+          "builtin:VCC": {
+            "id": "builtin:VCC",
+            "name": "VCC",
+            "sourceVersion": "1.0.0",
+            "referencePrefix": "#PWR",
+            "isPowerSymbol": true,
+            "powerNetName": "VCC",
+            "pins": [
+              { "number": "1", "name": "VCC", "at": { "x": 0, "y": 0 }, "orientation": 90, "length": 0, "electricalType": "power_out" }
+            ],
+            "graphics": []
+          },
+          "builtin:R": {
+            "id": "builtin:R",
+            "name": "Resistor",
+            "sourceVersion": "1.0.0",
+            "referencePrefix": "R",
+            "pins": [
+              { "number": "1", "name": "~", "at": { "x": 0, "y": 0 }, "orientation": 0, "length": 1.27, "electricalType": "passive" }
+            ],
+            "graphics": []
+          }
+        },
+        "sheets": [
+          {
+            "id": "sheet-1",
+            "components": [
+              { "id": "c-gnd", "symbol": "builtin:GND", "unit": 1, "ref": "#PWR1", "at": { "x": 0, "y": 0 }, "rotation": 0, "mirrorX": false, "mirrorY": false, "properties": {} },
+              { "id": "c-vcc", "symbol": "builtin:VCC", "unit": 1, "ref": "#PWR2", "at": { "x": 10, "y": 0 }, "rotation": 0, "mirrorX": false, "mirrorY": false, "properties": {} },
+              { "id": "c-r1", "symbol": "builtin:R", "unit": 1, "ref": "R1", "at": { "x": 0, "y": 20 }, "rotation": 0, "mirrorX": false, "mirrorY": false, "properties": {} }
+            ],
+            "wires": [
+              { "id": "w-short", "points": [{ "x": 0, "y": 0 }, { "x": 10, "y": 0 }] },
+              { "id": "w-sig", "points": [{ "x": 0, "y": 20 }, { "x": 10, "y": 20 }] }
+            ],
+            "labels": [
+              { "id": "l-out", "name": "OUT", "at": { "x": 0, "y": 20 }, "rotation": 0 },
+              { "id": "l-in", "name": "IN", "at": { "x": 10, "y": 20 }, "rotation": 0 }
+            ],
+            "junctions": [],
+            "directives": []
+          }
+        ]
+      },
+      "expected": {
+        "nets": [
+          {
+            "name": "GND",
+            "spiceNode": "0",
+            "isGround": true,
+            "aliases": ["VCC"],
+            "nodes": [
+              { "ref": "#PWR1", "pinNumber": "1" },
+              { "ref": "#PWR2", "pinNumber": "1" }
+            ]
+          },
+          {
+            "name": "IN",
+            "spiceNode": "IN",
+            "isGround": false,
+            "aliases": ["OUT"],
+            "nodes": [
+              { "ref": "R1", "pinNumber": "1" }
+            ]
+          }
+        ],
+        "diagnostics": [
+          { "severity": "error", "code": "power_short" },
+          { "severity": "warning", "code": "multi_label_conflict" }
+        ]
+      }
+    }
+  ]
+}

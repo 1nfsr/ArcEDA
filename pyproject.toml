@@ -1,0 +1,47 @@
+[project]
+name = "arceda-workspace"
+version = "0.1.0"
+description = "ArcEDA monorepo Python workspace"
+requires-python = ">=3.12,<3.14"
+dependencies = []
+
+[dependency-groups]
+dev = [
+    "datamodel-code-generator>=0.30.0",
+    "httpx>=0.28.1",
+    "mypy>=1.15.0",
+    "pytest>=8.3.5",
+    "pytest-asyncio>=0.26.0",
+    "ruff>=0.11.0",
+]
+
+[tool.uv.workspace]
+members = ["apps/server", "plugins/*"]
+
+[tool.ruff]
+target-version = "py312"
+line-length = 100
+exclude = ["schema/generated", "apps/server/src/arceda_server/generated"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM"]
+
+[tool.ruff.lint.isort]
+known-first-party = ["arceda_server", "arceda_example_noop", "schema"]
+
+[tool.mypy]
+python_version = "3.12"
+strict = true
+warn_unused_ignores = true
+explicit_package_bases = true
+namespace_packages = true
+mypy_path = [".", "apps/server/src", "plugins/example-noop"]
+
+[[tool.mypy.overrides]]
+module = ["celery.*", "redis.*"]
+ignore_missing_imports = true
+
+[tool.pytest.ini_options]
+testpaths = ["apps/server/tests"]
+pythonpath = ["apps/server/src"]
+asyncio_default_fixture_loop_scope = "function"

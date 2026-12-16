@@ -1,0 +1,155 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://arceda.dev/schema/v1/symbol.schema.json",
+  "title": "SymbolDefinition",
+  "description": "Schematic symbol definition stored in libraries and embedded as snapshots in schematic documents.",
+  "type": "object",
+  "required": ["id", "name", "sourceVersion", "referencePrefix", "pins", "graphics"],
+  "additionalProperties": false,
+  "properties": {
+    "id": { "type": "string", "minLength": 1 },
+    "name": { "type": "string", "minLength": 1 },
+    "sourceLibraryId": { "type": ["string", "null"], "default": null },
+    "sourceVersion": { "type": "string", "minLength": 1 },
+    "source": { "type": ["string", "null"], "default": null },
+    "license": { "type": ["string", "null"], "default": null },
+    "referencePrefix": { "type": "string", "minLength": 1 },
+    "isPowerSymbol": { "type": "boolean", "default": false },
+    "powerNetName": { "type": ["string", "null"], "default": null },
+    "unitCount": { "type": "integer", "minimum": 1, "default": 1 },
+    "pins": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/SymbolPin" }
+    },
+    "graphics": {
+      "description": "Default ANSI symbol graphics primitives.",
+      "type": "array",
+      "items": { "$ref": "#/$defs/GraphicPrimitive" }
+    },
+    "graphicsIec": {
+      "description": "Optional IEC symbol graphics variant. Must share identical pin coordinates with ANSI.",
+      "type": ["array", "null"],
+      "items": { "$ref": "#/$defs/GraphicPrimitive" },
+      "default": null
+    },
+    "simDefaults": {
+      "oneOf": [
+        { "$ref": "#/$defs/SimDefaults" },
+        { "type": "null" }
+      ],
+      "default": null
+    }
+  },
+  "$defs": {
+    "SymbolPin": {
+      "title": "SymbolPin",
+      "type": "object",
+      "required": ["number", "name", "at", "orientation", "length", "electricalType"],
+      "additionalProperties": false,
+      "properties": {
+        "number": { "type": "string", "minLength": 1 },
+        "name": { "type": "string" },
+        "at": { "$ref": "common.schema.json#/$defs/Point" },
+        "orientation": { "$ref": "common.schema.json#/$defs/RotationDeg" },
+        "length": { "type": "number", "minimum": 0 },
+        "electricalType": { "$ref": "common.schema.json#/$defs/ElectricalType" },
+        "unit": { "type": "integer", "minimum": 1, "default": 1 }
+      }
+    },
+    "PolylineGraphic": {
+      "title": "PolylineGraphic",
+      "type": "object",
+      "required": ["kind", "points"],
+      "additionalProperties": false,
+      "properties": {
+        "kind": { "const": "polyline" },
+        "points": {
+          "type": "array",
+          "minItems": 2,
+          "items": { "$ref": "common.schema.json#/$defs/Point" }
+        },
+        "strokeWidth": { "type": "number", "minimum": 0, "default": 0.254 },
+        "fill": { "type": "boolean", "default": false }
+      }
+    },
+    "RectGraphic": {
+      "title": "RectGraphic",
+      "type": "object",
+      "required": ["kind", "x", "y", "width", "height"],
+      "additionalProperties": false,
+      "properties": {
+        "kind": { "const": "rect" },
+        "x": { "type": "number" },
+        "y": { "type": "number" },
+        "width": { "type": "number", "minimum": 0 },
+        "height": { "type": "number", "minimum": 0 },
+        "strokeWidth": { "type": "number", "minimum": 0, "default": 0.254 },
+        "fill": { "type": "boolean", "default": false }
+      }
+    },
+    "CircleGraphic": {
+      "title": "CircleGraphic",
+      "type": "object",
+      "required": ["kind", "center", "radius"],
+      "additionalProperties": false,
+      "properties": {
+        "kind": { "const": "circle" },
+        "center": { "$ref": "common.schema.json#/$defs/Point" },
+        "radius": { "type": "number", "minimum": 0 },
+        "strokeWidth": { "type": "number", "minimum": 0, "default": 0.254 },
+        "fill": { "type": "boolean", "default": false }
+      }
+    },
+    "ArcGraphic": {
+      "title": "ArcGraphic",
+      "type": "object",
+      "required": ["kind", "center", "radius", "startAngle", "endAngle"],
+      "additionalProperties": false,
+      "properties": {
+        "kind": { "const": "arc" },
+        "center": { "$ref": "common.schema.json#/$defs/Point" },
+        "radius": { "type": "number", "minimum": 0 },
+        "startAngle": { "type": "number" },
+        "endAngle": { "type": "number" },
+        "strokeWidth": { "type": "number", "minimum": 0, "default": 0.254 }
+      }
+    },
+    "TextGraphic": {
+      "title": "TextGraphic",
+      "type": "object",
+      "required": ["kind", "at", "text"],
+      "additionalProperties": false,
+      "properties": {
+        "kind": { "const": "text" },
+        "at": { "$ref": "common.schema.json#/$defs/Point" },
+        "text": { "type": "string" },
+        "size": { "type": "number", "minimum": 0.1, "default": 1.27 }
+      }
+    },
+    "GraphicPrimitive": {
+      "title": "GraphicPrimitive",
+      "oneOf": [
+        { "$ref": "#/$defs/PolylineGraphic" },
+        { "$ref": "#/$defs/RectGraphic" },
+        { "$ref": "#/$defs/CircleGraphic" },
+        { "$ref": "#/$defs/ArcGraphic" },
+        { "$ref": "#/$defs/TextGraphic" }
+      ]
+    },
+    "SimDefaults": {
+      "title": "SimDefaults",
+      "type": "object",
+      "required": ["deviceType", "pinOrder"],
+      "additionalProperties": false,
+      "properties": {
+        "deviceType": { "type": "string", "minLength": 1 },
+        "pinOrder": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 }
+        },
+        "defaultModelRef": { "type": ["string", "null"], "default": null },
+        "defaultParams": { "$ref": "common.schema.json#/$defs/PropertyMap" }
+      }
+    }
+  }
+}

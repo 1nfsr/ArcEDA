@@ -1,0 +1,236 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://arceda.dev/schema/v1/commands.schema.json",
+  "title": "DocumentCommand",
+  "description": "Shared atomic document command contract executed identically in TypeScript and Python.",
+  "oneOf": [
+    { "$ref": "#/$defs/AtomicCommand" },
+    { "$ref": "#/$defs/BatchCommand" }
+  ],
+  "$defs": {
+    "PlaceComponentCommand": {
+      "title": "PlaceComponentCommand",
+      "type": "object",
+      "required": ["op", "sheetId", "component"],
+      "additionalProperties": false,
+      "properties": {
+        "op": { "const": "place_component" },
+        "sheetId": { "type": "string", "minLength": 1 },
+        "component": { "$ref": "schematic.schema.json#/$defs/ComponentInstance" },
+        "symbolSnapshot": {
+          "oneOf": [
+            { "$ref": "symbol.schema.json" },
+            { "type": "null" }
+          ],
+          "default": null
+        }
+      }
+    },
+    "MoveElementsCommand": {
+      "title": "MoveElementsCommand",
+      "type": "object",
+      "required": ["op", "sheetId", "elementIds", "dx", "dy"],
+      "additionalProperties": false,
+      "properties": {
+        "op": { "const": "move_elements" },
+        "sheetId": { "type": "string", "minLength": 1 },
+        "elementIds": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "type": "string", "minLength": 1 }
+        },
+        "dx": { "type": "number" },
+        "dy": { "type": "number" }
+      }
+    },
+    "RotateComponentsCommand": {
+      "title": "RotateComponentsCommand",
+      "type": "object",
+      "required": ["op", "sheetId", "componentIds", "deltaDeg"],
+      "additionalProperties": false,
+      "properties": {
+        "op": { "const": "rotate_components" },
+        "sheetId": { "type": "string", "minLength": 1 },
+        "componentIds": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "type": "string", "minLength": 1 }
+        },
+        "deltaDeg": { "$ref": "common.schema.json#/$defs/RotationDeg" }
+      }
+    },
+    "MirrorComponentsCommand": {
+      "title": "MirrorComponentsCommand",
+      "type": "object",
+      "required": ["op", "sheetId", "componentIds", "axis"],
+      "additionalProperties": false,
+      "properties": {
+        "op": { "const": "mirror_components" },
+        "sheetId": { "type": "string", "minLength": 1 },
+        "componentIds": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "type": "string", "minLength": 1 }
+        },
+        "axis": { "type": "string", "enum": ["x", "y"] }
+      }
+    },
+    "DeleteElementsCommand": {
+      "title": "DeleteElementsCommand",
+      "type": "object",
+      "required": ["op", "sheetId", "elementIds"],
+      "additionalProperties": false,
+      "properties": {
+        "op": { "const": "delete_elements" },
+        "sheetId": { "type": "string", "minLength": 1 },
+        "elementIds": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "type": "string", "minLength": 1 }
+        }
+      }
+    },
+    "UpdateComponentPropertiesCommand": {
+      "title": "UpdateComponentPropertiesCommand",
+      "type": "object",
+      "required": ["op", "sheetId", "componentId"],
+      "additionalProperties": false,
+      "properties": {
+        "op": { "const": "update_component_properties" },
+        "sheetId": { "type": "string", "minLength": 1 },
+        "componentId": { "type": "string", "minLength": 1 },
+        "ref": { "type": ["string", "null"], "default": null },
+        "properties": {
+          "oneOf": [
+            { "$ref": "common.schema.json#/$defs/PropertyMap" },
+            { "type": "null" }
+          ],
+          "default": null
+        },
+        "excludeFromSim": { "type": ["boolean", "null"], "default": null },
+        "excludeFromBom": { "type": ["boolean", "null"], "default": null }
+      }
+    },
+    "UpdateComponentSimCommand": {
+      "title": "UpdateComponentSimCommand",
+      "type": "object",
+      "required": ["op", "sheetId", "componentId", "simOverride"],
+      "additionalProperties": false,
+      "properties": {
+        "op": { "const": "update_component_sim" },
+        "sheetId": { "type": "string", "minLength": 1 },
+        "componentId": { "type": "string", "minLength": 1 },
+        "simOverride": {
+          "oneOf": [
+            { "$ref": "schematic.schema.json#/$defs/SimOverride" },
+            { "type": "null" }
+          ]
+        }
+      }
+    },
+    "UpdateLabelCommand": {
+      "title": "UpdateLabelCommand",
+      "type": "object",
+      "required": ["op", "sheetId", "labelId"],
+      "additionalProperties": false,
+      "properties": {
+        "op": { "const": "update_label" },
+        "sheetId": { "type": "string", "minLength": 1 },
+        "labelId": { "type": "string", "minLength": 1 },
+        "name": { "type": ["string", "null"], "default": null },
+        "at": {
+          "oneOf": [
+            { "$ref": "common.schema.json#/$defs/Point" },
+            { "type": "null" }
+          ],
+          "default": null
+        },
+        "rotation": {
+          "oneOf": [
+            { "$ref": "common.schema.json#/$defs/RotationDeg" },
+            { "type": "null" }
+          ],
+          "default": null
+        }
+      }
+    },
+    "SetDirectivesCommand": {
+      "title": "SetDirectivesCommand",
+      "type": "object",
+      "required": ["op", "sheetId", "directives"],
+      "additionalProperties": false,
+      "properties": {
+        "op": { "const": "set_directives" },
+        "sheetId": { "type": "string", "minLength": 1 },
+        "directives": {
+          "type": "array",
+          "items": { "$ref": "schematic.schema.json#/$defs/SpiceDirective" }
+        }
+      }
+    },
+    "AddWireCommand": {
+      "title": "AddWireCommand",
+      "type": "object",
+      "required": ["op", "sheetId", "wire"],
+      "additionalProperties": false,
+      "properties": {
+        "op": { "const": "add_wire" },
+        "sheetId": { "type": "string", "minLength": 1 },
+        "wire": { "$ref": "schematic.schema.json#/$defs/Wire" }
+      }
+    },
+    "AddJunctionCommand": {
+      "title": "AddJunctionCommand",
+      "type": "object",
+      "required": ["op", "sheetId", "junction"],
+      "additionalProperties": false,
+      "properties": {
+        "op": { "const": "add_junction" },
+        "sheetId": { "type": "string", "minLength": 1 },
+        "junction": { "$ref": "schematic.schema.json#/$defs/Junction" }
+      }
+    },
+    "AddLabelCommand": {
+      "title": "AddLabelCommand",
+      "type": "object",
+      "required": ["op", "sheetId", "label"],
+      "additionalProperties": false,
+      "properties": {
+        "op": { "const": "add_label" },
+        "sheetId": { "type": "string", "minLength": 1 },
+        "label": { "$ref": "schematic.schema.json#/$defs/NetLabel" }
+      }
+    },
+    "AtomicCommand": {
+      "title": "AtomicCommand",
+      "oneOf": [
+        { "$ref": "#/$defs/PlaceComponentCommand" },
+        { "$ref": "#/$defs/MoveElementsCommand" },
+        { "$ref": "#/$defs/RotateComponentsCommand" },
+        { "$ref": "#/$defs/MirrorComponentsCommand" },
+        { "$ref": "#/$defs/DeleteElementsCommand" },
+        { "$ref": "#/$defs/UpdateComponentPropertiesCommand" },
+        { "$ref": "#/$defs/UpdateComponentSimCommand" },
+        { "$ref": "#/$defs/UpdateLabelCommand" },
+        { "$ref": "#/$defs/SetDirectivesCommand" },
+        { "$ref": "#/$defs/AddWireCommand" },
+        { "$ref": "#/$defs/AddJunctionCommand" },
+        { "$ref": "#/$defs/AddLabelCommand" }
+      ]
+    },
+    "BatchCommand": {
+      "title": "BatchCommand",
+      "type": "object",
+      "required": ["op", "commands"],
+      "additionalProperties": false,
+      "properties": {
+        "op": { "const": "batch" },
+        "commands": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "$ref": "#/$defs/AtomicCommand" }
+        }
+      }
+    }
+  }
+}

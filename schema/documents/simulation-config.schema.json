@@ -1,0 +1,131 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://arceda.dev/schema/v1/simulation-config.schema.json",
+  "title": "SimulationConfigDocument",
+  "description": "ArcEDA simulation configuration document schema v1.",
+  "type": "object",
+  "required": ["schemaVersion", "kind", "id", "name", "targetDocumentId", "engine", "analysis", "probes"],
+  "additionalProperties": false,
+  "properties": {
+    "schemaVersion": { "const": 1 },
+    "kind": { "const": "simulation-config" },
+    "id": { "type": "string", "minLength": 1 },
+    "name": { "type": "string", "minLength": 1 },
+    "targetDocumentId": { "type": "string", "minLength": 1 },
+    "engine": { "type": "string", "minLength": 1, "default": "arceda.spice-ngspice" },
+    "saveAll": { "type": "boolean", "default": true },
+    "analysis": { "$ref": "#/$defs/AnalysisConfig" },
+    "probes": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/ProbeSpec" }
+    },
+    "directives": {
+      "type": "array",
+      "items": { "type": "string" },
+      "default": []
+    }
+  },
+  "$defs": {
+    "OpAnalysis": {
+      "title": "OpAnalysis",
+      "type": "object",
+      "required": ["type"],
+      "additionalProperties": false,
+      "properties": {
+        "type": { "const": "op" }
+      }
+    },
+    "DcAnalysis": {
+      "title": "DcAnalysis",
+      "type": "object",
+      "required": ["type", "source", "start", "stop", "step"],
+      "additionalProperties": false,
+      "properties": {
+        "type": { "const": "dc" },
+        "source": { "type": "string", "minLength": 1 },
+        "start": { "type": "number" },
+        "stop": { "type": "number" },
+        "step": { "type": "number" }
+      }
+    },
+    "AcAnalysis": {
+      "title": "AcAnalysis",
+      "type": "object",
+      "required": ["type", "variation", "points", "fstart", "fstop"],
+      "additionalProperties": false,
+      "properties": {
+        "type": { "const": "ac" },
+        "variation": { "type": "string", "enum": ["dec", "oct", "lin"] },
+        "points": { "type": "integer", "minimum": 1 },
+        "fstart": { "type": "number", "exclusiveMinimum": 0 },
+        "fstop": { "type": "number", "exclusiveMinimum": 0 }
+      }
+    },
+    "TranAnalysis": {
+      "title": "TranAnalysis",
+      "type": "object",
+      "required": ["type", "tstep", "tstop"],
+      "additionalProperties": false,
+      "properties": {
+        "type": { "const": "tran" },
+        "tstep": { "type": "number", "exclusiveMinimum": 0 },
+        "tstop": { "type": "number", "exclusiveMinimum": 0 },
+        "tstart": { "type": ["number", "null"], "minimum": 0, "default": null },
+        "tmax": { "type": ["number", "null"], "exclusiveMinimum": 0, "default": null },
+        "uic": { "type": "boolean", "default": false }
+      }
+    },
+    "AnalysisConfig": {
+      "title": "AnalysisConfig",
+      "oneOf": [
+        { "$ref": "#/$defs/OpAnalysis" },
+        { "$ref": "#/$defs/DcAnalysis" },
+        { "$ref": "#/$defs/AcAnalysis" },
+        { "$ref": "#/$defs/TranAnalysis" }
+      ]
+    },
+    "NodeVoltageProbe": {
+      "title": "NodeVoltageProbe",
+      "type": "object",
+      "required": ["kind", "net"],
+      "additionalProperties": false,
+      "properties": {
+        "kind": { "const": "node_voltage" },
+        "net": { "type": "string", "minLength": 1 },
+        "label": { "type": ["string", "null"], "default": null }
+      }
+    },
+    "DiffVoltageProbe": {
+      "title": "DiffVoltageProbe",
+      "type": "object",
+      "required": ["kind", "netPos", "netNeg"],
+      "additionalProperties": false,
+      "properties": {
+        "kind": { "const": "diff_voltage" },
+        "netPos": { "type": "string", "minLength": 1 },
+        "netNeg": { "type": "string", "minLength": 1 },
+        "label": { "type": ["string", "null"], "default": null }
+      }
+    },
+    "BranchCurrentProbe": {
+      "title": "BranchCurrentProbe",
+      "type": "object",
+      "required": ["kind", "ref"],
+      "additionalProperties": false,
+      "properties": {
+        "kind": { "const": "branch_current" },
+        "ref": { "type": "string", "minLength": 1 },
+        "pinNumber": { "type": ["string", "null"], "default": null },
+        "label": { "type": ["string", "null"], "default": null }
+      }
+    },
+    "ProbeSpec": {
+      "title": "ProbeSpec",
+      "oneOf": [
+        { "$ref": "#/$defs/NodeVoltageProbe" },
+        { "$ref": "#/$defs/DiffVoltageProbe" },
+        { "$ref": "#/$defs/BranchCurrentProbe" }
+      ]
+    }
+  }
+}

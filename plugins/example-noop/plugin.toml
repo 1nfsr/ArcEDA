@@ -1,0 +1,12 @@
+id = "arceda.example-noop"
+name = "Example No-Op Plugin"
+version = "0.1.0"
+api_version = "0.1"
+kind = ["hook"]
+entry = "arceda_example_noop:register"
+description = "Phase 0 example plugin verifying Plugin API v0.1 discovery and registration."
+capabilities = ["hooks"]
+
+[config_schema]
+type = "object"
+additionalProperties = false

@@ -1,0 +1,58 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://arceda.dev/schema/v1/common.schema.json",
+  "title": "CommonTypes",
+  "type": "object",
+  "additionalProperties": false,
+  "$defs": {
+    "Point": {
+      "title": "Point",
+      "description": "2D coordinate in millimeters (mm), X right, Y down. Precision recommended to 0.001 mm (1 um).",
+      "type": "object",
+      "required": ["x", "y"],
+      "additionalProperties": false,
+      "properties": {
+        "x": { "type": "number" },
+        "y": { "type": "number" }
+      }
+    },
+    "RotationDeg": {
+      "title": "RotationDeg",
+      "description": "Clockwise rotation in degrees.",
+      "type": "integer",
+      "enum": [0, 90, 180, 270]
+    },
+    "LengthUnit": {
+      "title": "LengthUnit",
+      "type": "string",
+      "enum": ["mm", "mil"]
+    },
+    "SymbolStyle": {
+      "title": "SymbolStyle",
+      "type": "string",
+      "enum": ["ansi", "iec"]
+    },
+    "ElectricalType": {
+      "title": "ElectricalType",
+      "type": "string",
+      "enum": [
+        "input",
+        "output",
+        "bidirectional",
+        "tri_state",
+        "passive",
+        "power_in",
+        "power_out",
+        "open_collector",
+        "open_emitter",
+        "unspecified",
+        "no_connect"
+      ]
+    },
+    "PropertyMap": {
+      "title": "PropertyMap",
+      "type": "object",
+      "additionalProperties": { "type": "string" }
+    }
+  }
+}

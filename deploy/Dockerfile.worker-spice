@@ -1,0 +1,22 @@
+FROM python:3.12-slim
+
+WORKDIR /app
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends ngspice \
+    && rm -rf /var/lib/apt/lists/* \
+    && pip install --no-cache-dir uv
+
+COPY pyproject.toml .python-version ./
+COPY apps/server/pyproject.toml apps/server/pyproject.toml
+COPY plugins/example-noop/pyproject.toml plugins/example-noop/pyproject.toml
+
+COPY apps/server apps/server
+COPY plugins plugins
+COPY schema schema
+
+RUN uv sync --all-packages --no-dev
+
+RUN useradd --create-home --uid 10001 arceda && chown -R arceda:arceda /app
+USER arceda
+
+CMD ["uv", "run", "celery", "-A", "arceda_server.workers.celery_app", "worker", "-Q", "sim.analog", "--loglevel=info"]

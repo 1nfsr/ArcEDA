@@ -1,0 +1,209 @@
+{
+  "version": 1,
+  "cases": [
+    {
+      "name": "place_move_rotate_mirror_and_update_properties",
+      "description": "Batch of atomic commands builds and transforms a component deterministically",
+      "initialDocument": {
+        "schemaVersion": 1,
+        "kind": "schematic",
+        "id": "doc-cmd-1",
+        "name": "CmdTest",
+        "units": "mm",
+        "libSymbols": {},
+        "sheets": [
+          {
+            "id": "sheet-1",
+            "name": "Sheet1",
+            "components": [],
+            "wires": [],
+            "labels": [],
+            "junctions": [],
+            "directives": []
+          }
+        ]
+      },
+      "command": {
+        "op": "batch",
+        "commands": [
+          {
+            "op": "place_component",
+            "sheetId": "sheet-1",
+            "symbolSnapshot": {
+              "id": "builtin:R",
+              "name": "Resistor",
+              "sourceVersion": "1.0.0",
+              "referencePrefix": "R",
+              "pins": [
+                { "number": "1", "name": "~", "at": { "x": -3.81, "y": 0 }, "orientation": 0, "length": 1.27, "electricalType": "passive" },
+                { "number": "2", "name": "~", "at": { "x": 3.81, "y": 0 }, "orientation": 180, "length": 1.27, "electricalType": "passive" }
+              ],
+              "graphics": []
+            },
+            "component": {
+              "id": "c-1",
+              "symbol": "builtin:R",
+              "unit": 1,
+              "ref": "R1",
+              "at": { "x": 10, "y": 20 },
+              "rotation": 0,
+              "mirrorX": false,
+              "mirrorY": false,
+              "properties": { "value": "1k" }
+            }
+          },
+          {
+            "op": "move_elements",
+            "sheetId": "sheet-1",
+            "elementIds": ["c-1"],
+            "dx": 2.54,
+            "dy": -1.27
+          },
+          {
+            "op": "rotate_components",
+            "sheetId": "sheet-1",
+            "componentIds": ["c-1"],
+            "deltaDeg": 90
+          },
+          {
+            "op": "mirror_components",
+            "sheetId": "sheet-1",
+            "componentIds": ["c-1"],
+            "axis": "x"
+          },
+          {
+            "op": "update_component_properties",
+            "sheetId": "sheet-1",
+            "componentId": "c-1",
+            "ref": "R10",
+            "properties": { "value": "10k" },
+            "excludeFromSim": true
+          }
+        ]
+      },
+      "expectError": false,
+      "expectedAssertions": {
+        "hasLibSymbol": "builtin:R",
+        "component": {
+          "id": "c-1",
+          "ref": "R10",
+          "at": { "x": 12.54, "y": 18.73 },
+          "rotation": 90,
+          "mirrorX": true,
+          "mirrorY": false,
+          "value": "10k",
+          "excludeFromSim": true
+        }
+      }
+    },
+    {
+      "name": "wires_junctions_labels_and_delete_elements",
+      "description": "Add wire/junction/label, update label, move elements preserving IDs, and delete elements",
+      "initialDocument": {
+        "schemaVersion": 1,
+        "kind": "schematic",
+        "id": "doc-cmd-2",
+        "name": "WireTest",
+        "units": "mm",
+        "libSymbols": {},
+        "sheets": [
+          {
+            "id": "sheet-1",
+            "name": "Sheet1",
+            "components": [],
+            "wires": [],
+            "labels": [],
+            "junctions": [],
+            "directives": []
+          }
+        ]
+      },
+      "command": {
+        "op": "batch",
+        "commands": [
+          {
+            "op": "add_wire",
+            "sheetId": "sheet-1",
+            "wire": { "id": "w-1", "points": [{ "x": 0, "y": 0 }, { "x": 10, "y": 0 }] }
+          },
+          {
+            "op": "add_junction",
+            "sheetId": "sheet-1",
+            "junction": { "id": "j-1", "at": { "x": 5, "y": 0 } }
+          },
+          {
+            "op": "add_label",
+            "sheetId": "sheet-1",
+            "label": { "id": "l-1", "name": "NET_A", "at": { "x": 10, "y": 0 }, "rotation": 0 }
+          },
+          {
+            "op": "update_label",
+            "sheetId": "sheet-1",
+            "labelId": "l-1",
+            "name": "OUT"
+          },
+          {
+            "op": "move_elements",
+            "sheetId": "sheet-1",
+            "elementIds": ["w-1", "l-1"],
+            "dx": 2.54,
+            "dy": 2.54
+          },
+          {
+            "op": "delete_elements",
+            "sheetId": "sheet-1",
+            "elementIds": ["j-1"]
+          }
+        ]
+      },
+      "expectError": false,
+      "expectedAssertions": {
+        "wireCount": 1,
+        "wireFirstPoint": { "x": 2.54, "y": 2.54 },
+        "junctionCount": 0,
+        "labelCount": 1,
+        "labelName": "OUT",
+        "labelAt": { "x": 12.54, "y": 2.54 }
+      }
+    },
+    {
+      "name": "batch_rollback_on_missing_element",
+      "description": "Failing command inside batch rejects atomically without mutating document",
+      "initialDocument": {
+        "schemaVersion": 1,
+        "kind": "schematic",
+        "id": "doc-cmd-3",
+        "name": "RollbackTest",
+        "units": "mm",
+        "libSymbols": {},
+        "sheets": [
+          {
+            "id": "sheet-1",
+            "name": "Sheet1",
+            "components": [],
+            "wires": [],
+            "labels": [],
+            "junctions": [],
+            "directives": []
+          }
+        ]
+      },
+      "command": {
+        "op": "batch",
+        "commands": [
+          {
+            "op": "add_wire",
+            "sheetId": "sheet-1",
+            "wire": { "id": "w-1", "points": [{ "x": 0, "y": 0 }, { "x": 5, "y": 0 }] }
+          },
+          {
+            "op": "delete_elements",
+            "sheetId": "sheet-1",
+            "elementIds": ["non-existent-id"]
+          }
+        ]
+      },
+      "expectError": true
+    }
+  ]
+}

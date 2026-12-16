@@ -1,0 +1,52 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  schema-and-backend:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: pnpm
+      - uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.12"
+      - name: Install dependencies
+        run: |
+          pnpm install --frozen-lockfile
+          uv sync --all-packages
+      - name: Verify schema codegen has no diff
+        run: ./scripts/codegen.sh --check
+      - name: Python lint (ruff)
+        run: uv run ruff check apps/server plugins/example-noop
+      - name: Python strict typecheck (mypy)
+        run: uv run mypy schema/generated/python apps/server/src apps/server/tests plugins/example-noop
+      - name: Python unit, golden contract, plugin & API tests (pytest)
+        run: uv run pytest -v
+
+  frontend:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: pnpm
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+      - name: ESLint
+        run: pnpm lint
+      - name: TypeScript strict typecheck
+        run: pnpm typecheck
+      - name: Vitest unit & golden contract tests
+        run: pnpm test
+      - name: Vite production build
+        run: pnpm build

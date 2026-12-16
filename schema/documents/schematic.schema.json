@@ -1,0 +1,152 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://arceda.dev/schema/v1/schematic.schema.json",
+  "title": "SchematicDocument",
+  "description": "ArcEDA schematic document schema v1.",
+  "type": "object",
+  "required": ["schemaVersion", "kind", "id", "name", "units", "libSymbols", "sheets"],
+  "additionalProperties": false,
+  "properties": {
+    "schemaVersion": { "const": 1 },
+    "kind": { "const": "schematic" },
+    "id": { "type": "string", "minLength": 1 },
+    "name": { "type": "string", "minLength": 1 },
+    "units": { "const": "mm" },
+    "libSymbols": {
+      "description": "Embedded snapshots of all symbol definitions referenced in this schematic.",
+      "type": "object",
+      "additionalProperties": { "$ref": "symbol.schema.json" }
+    },
+    "sheets": {
+      "type": "array",
+      "minItems": 1,
+      "items": { "$ref": "#/$defs/SchematicSheet" }
+    }
+  },
+  "$defs": {
+    "SimOverride": {
+      "title": "SimOverride",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "modelRef": { "type": ["string", "null"], "default": null },
+        "pinOrder": {
+          "type": ["array", "null"],
+          "items": { "type": "string", "minLength": 1 },
+          "default": null
+        },
+        "params": {
+          "oneOf": [
+            { "$ref": "common.schema.json#/$defs/PropertyMap" },
+            { "type": "null" }
+          ],
+          "default": null
+        }
+      }
+    },
+    "ComponentInstance": {
+      "title": "ComponentInstance",
+      "type": "object",
+      "required": ["id", "symbol", "unit", "ref", "at", "rotation", "mirrorX", "mirrorY", "properties"],
+      "additionalProperties": false,
+      "properties": {
+        "id": { "type": "string", "minLength": 1 },
+        "symbol": { "type": "string", "minLength": 1 },
+        "unit": { "type": "integer", "minimum": 1, "default": 1 },
+        "ref": { "type": "string", "minLength": 1 },
+        "at": { "$ref": "common.schema.json#/$defs/Point" },
+        "rotation": { "$ref": "common.schema.json#/$defs/RotationDeg" },
+        "mirrorX": { "type": "boolean", "default": false },
+        "mirrorY": { "type": "boolean", "default": false },
+        "properties": { "$ref": "common.schema.json#/$defs/PropertyMap" },
+        "excludeFromSim": { "type": "boolean", "default": false },
+        "excludeFromBom": { "type": "boolean", "default": false },
+        "simOverride": {
+          "oneOf": [
+            { "$ref": "#/$defs/SimOverride" },
+            { "type": "null" }
+          ],
+          "default": null
+        }
+      }
+    },
+    "Wire": {
+      "title": "Wire",
+      "type": "object",
+      "required": ["id", "points"],
+      "additionalProperties": false,
+      "properties": {
+        "id": { "type": "string", "minLength": 1 },
+        "points": {
+          "type": "array",
+          "minItems": 2,
+          "items": { "$ref": "common.schema.json#/$defs/Point" }
+        }
+      }
+    },
+    "NetLabel": {
+      "title": "NetLabel",
+      "type": "object",
+      "required": ["id", "name", "at"],
+      "additionalProperties": false,
+      "properties": {
+        "id": { "type": "string", "minLength": 1 },
+        "name": { "type": "string", "minLength": 1 },
+        "at": { "$ref": "common.schema.json#/$defs/Point" },
+        "rotation": { "$ref": "common.schema.json#/$defs/RotationDeg", "default": 0 }
+      }
+    },
+    "Junction": {
+      "title": "Junction",
+      "type": "object",
+      "required": ["id", "at"],
+      "additionalProperties": false,
+      "properties": {
+        "id": { "type": "string", "minLength": 1 },
+        "at": { "$ref": "common.schema.json#/$defs/Point" }
+      }
+    },
+    "SpiceDirective": {
+      "title": "SpiceDirective",
+      "type": "object",
+      "required": ["id", "text", "at"],
+      "additionalProperties": false,
+      "properties": {
+        "id": { "type": "string", "minLength": 1 },
+        "text": { "type": "string" },
+        "at": { "$ref": "common.schema.json#/$defs/Point" },
+        "enabled": { "type": "boolean", "default": true }
+      }
+    },
+    "SchematicSheet": {
+      "title": "SchematicSheet",
+      "type": "object",
+      "required": ["id", "components", "wires", "labels", "junctions", "directives"],
+      "additionalProperties": false,
+      "properties": {
+        "id": { "type": "string", "minLength": 1 },
+        "name": { "type": "string", "default": "Sheet1" },
+        "components": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/ComponentInstance" }
+        },
+        "wires": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/Wire" }
+        },
+        "labels": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/NetLabel" }
+        },
+        "junctions": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/Junction" }
+        },
+        "directives": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/SpiceDirective" }
+        }
+      }
+    }
+  }
+}

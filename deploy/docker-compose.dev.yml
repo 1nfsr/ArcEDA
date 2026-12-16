@@ -1,0 +1,52 @@
+# Local development stack (compatible with Docker Engine, Kiri on macOS, OrbStack, Colima)
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: arceda
+      POSTGRES_PASSWORD: arceda
+      POSTGRES_DB: arceda
+    ports:
+      - "127.0.0.1:5432:5432"
+    volumes:
+      - pgdata_dev:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U arceda"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  redis:
+    image: redis:7-alpine
+    ports:
+      - "127.0.0.1:6379:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  api:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile.api
+    command: ["uv", "run", "uvicorn", "arceda_server.api.app:app", "--host", "0.0.0.0", "--port", "8000", "--reload"]
+    environment:
+      ARCEDA_DATABASE_URL: postgresql+psycopg://arceda:arceda@postgres:5432/arceda
+      ARCEDA_REDIS_URL: redis://redis:6379/0
+      ARCEDA_AUTH_MODE: none
+      ARCEDA_PLUGINS_DIRS: '["/app/plugins"]'
+      ARCEDA_ALLOWED_ORIGINS: '["http://localhost:5173","http://127.0.0.1:5173"]'
+    volumes:
+      - ../apps/server/src:/app/apps/server/src
+      - ../plugins:/app/plugins
+    ports:
+      - "127.0.0.1:8000:8000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+
+volumes:
+  pgdata_dev:

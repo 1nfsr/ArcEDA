@@ -52,3 +52,25 @@ jobs:
         run: pnpm test
       - name: Vite production build
         run: pnpm build
+
+  e2e:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: pnpm
+      - uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.12"
+      - name: Install ngspice
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ngspice
+      - name: Install dependencies & Chromium
+        run: |
+          pnpm install --frozen-lockfile
+          uv sync --all-packages
+          pnpm --filter @arceda/web exec playwright install --with-deps chromium
+      - name: Run Playwright browser E2E closed loop
+        run: pnpm --filter @arceda/web test:e2e

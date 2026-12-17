@@ -17,6 +17,7 @@ from ..domain.waveform import (
     read_waveform_metadata,
     write_waveform_bundle,
 )
+from ..infra.library_repository import SqlAlchemyLibraryRepository
 from ..infra.sandbox import SandboxLimits, run_in_sandbox
 from ..infra.sim_repository import SimulationJobRecord, SqlAlchemySimulationRepository
 from ..plugins.contracts import ExampleCircuitSpec, LibraryItemSpec
@@ -25,8 +26,13 @@ from .services import DocumentService
 
 
 class LibraryService:
-    def __init__(self, plugin_host: PluginHost) -> None:
+    def __init__(
+        self,
+        plugin_host: PluginHost,
+        library_repo: SqlAlchemyLibraryRepository | None = None,
+    ) -> None:
         self._plugins = plugin_host
+        self._repo = library_repo
 
     def list_libraries(self) -> list[dict[str, str]]:
         return [
@@ -34,29 +40,95 @@ class LibraryService:
             for p in sorted(self._plugins.library_providers.values(), key=lambda x: x.id)
         ]
 
-    def search_items(self, query: str = "", category: str | None = None) -> list[LibraryItemSpec]:
+    def search_items(
+        self,
+        query: str = "",
+        category: str | None = None,
+        owner_id: str | None = None,
+    ) -> list[LibraryItemSpec]:
         q = query.strip().lower()
         cat = category.strip().lower() if category else None
         results: list[LibraryItemSpec] = []
+        all_items: list[LibraryItemSpec] = []
         for provider in sorted(self._plugins.library_providers.values(), key=lambda x: x.id):
-            for item in provider.list_items():
-                if cat and item.category.lower() != cat:
-                    continue
-                if (
-                    q
-                    and q not in item.name.lower()
-                    and q not in item.id.lower()
-                    and q not in item.description.lower()
-                ):
-                    continue
-                results.append(item)
+            all_items.extend(provider.list_items())
+        if self._repo is not None and owner_id:
+            all_items.extend(self._repo.list_items_by_owner(owner_id))
+
+        for item in all_items:
+            if cat and item.category.lower() != cat:
+                continue
+            if (
+                q
+                and q not in item.name.lower()
+                and q not in item.id.lower()
+                and q not in item.description.lower()
+            ):
+                continue
+            results.append(item)
         return results
 
-    def collect_spice_models(self) -> dict[str, str]:
+    def collect_spice_models(self, owner_id: str | None = None) -> dict[str, str]:
         merged: dict[str, str] = {}
         for provider in sorted(self._plugins.library_providers.values(), key=lambda x: x.id):
             merged.update(provider.get_spice_models())
+        if self._repo is not None and owner_id:
+            merged.update(self._repo.get_spice_models_by_owner(owner_id))
         return merged
+
+    def import_library_content(
+        self,
+        format_name: str,
+        content: str,
+        library_name: str,
+        ctx: RequestContext,
+        source: str = "User import",
+        license_name: str = "Custom",
+        sim_defaults: dict[str, Any] | None = None,
+    ) -> list[dict[str, Any]]:
+        if self._repo is None:
+            raise ValidationError("Library repository is not configured.")
+        importer = next(
+            (
+                imp
+                for imp in self._plugins.importers.values()
+                if format_name.lower() in imp.supported_formats
+            ),
+            None,
+        )
+        if importer is None:
+            raise ValidationError(f"No importer plugin loaded for format '{format_name}'.")
+        try:
+            parsed = importer.parse(
+                content=content,
+                format_name=format_name,
+                library_name=library_name,
+                source=source,
+                license=license_name,
+                sim_defaults=sim_defaults,
+            )
+        except ValueError as exc:
+            raise ValidationError(str(exc)) from exc
+
+        lib_id = self._repo.ensure_library(
+            owner_id=ctx.owner_id,
+            name=library_name.strip() or "Imported",
+            source=source,
+            license_name=license_name,
+        )
+        imported: list[dict[str, Any]] = []
+        for entry in parsed:
+            kind = str(entry.get("kind", "symbol"))
+            name = str(entry["name"])
+            item_id = self._repo.upsert_item(
+                library_id=lib_id,
+                kind=kind,
+                name=name,
+                version=str(entry.get("sourceVersion", "1.0.0")),
+                data=entry,
+            )
+            imported.append({"id": item_id, "kind": kind, "name": name, "libraryId": lib_id})
+        return imported
 
     def list_examples(self) -> list[ExampleCircuitSpec]:
         out: list[ExampleCircuitSpec] = []
@@ -104,7 +176,7 @@ class SimulationService:
             raise ValidationError("Validation requires a schematic document.")
 
         build = validate_and_build_netlist(doc.content, sim_config)
-        models = self._libs.collect_spice_models()
+        models = self._libs.collect_spice_models(owner_id=ctx.owner_id)
         issues = list(build.issues)
 
         engine = self._plugins.simulation_engines.get(engine_id)
@@ -140,7 +212,7 @@ class SimulationService:
             raise ValidationError(f"Simulation engine plugin not loaded: {engine_id}")
 
         build = validate_and_build_netlist(doc.content, config)
-        models = self._libs.collect_spice_models()
+        models = self._libs.collect_spice_models(owner_id=ctx.owner_id)
         all_issues = [*build.issues, *engine.validate(build.netlist, config, models)]
         errors = [i for i in all_issues if i.severity == "error"]
         if errors:
@@ -155,10 +227,14 @@ class SimulationService:
             config_doc_id=config_doc_id,
             retention_days=self._retention_days,
         )
-        # Snapshot schematic to StoragePort so remote Workers stay decoupled from DB JSON
+        # Snapshot schematic & merged models to StoragePort so remote Workers need zero DB access
         self._storage.put_bytes(
             f"simulations/{job.id}/schematic.json",
             json.dumps(doc.content, sort_keys=True).encode("utf-8"),
+        )
+        self._storage.put_bytes(
+            f"simulations/{job.id}/models.json",
+            json.dumps(models, sort_keys=True).encode("utf-8"),
         )
         self._plugins.emit(
             "simulation.queued", {"jobId": job.id, "documentId": doc.id, "engine": engine_id}
@@ -198,7 +274,12 @@ class SimulationService:
                 self._storage.get_bytes(f"{prefix}/schematic.json").decode("utf-8")
             )
             build = validate_and_build_netlist(doc_content, job.config)
-            models = self._libs.collect_spice_models()
+            if self._storage.exists(f"{prefix}/models.json"):
+                models = json.loads(
+                    self._storage.get_bytes(f"{prefix}/models.json").decode("utf-8")
+                )
+            else:
+                models = self._libs.collect_spice_models()
             input_files = engine.build_input(build.netlist, job.config, models)
 
             if input_files:

@@ -174,3 +174,25 @@ class ApiTokenResponse(BaseModel):
 
 class ApiTokenCreatedResponse(ApiTokenResponse):
     token: str
+
+
+class LibraryImportRequest(BaseModel):
+    format: Literal["kicad_sym", "spice_model"]
+    libraryName: str = Field(default="Imported", min_length=1, max_length=128)
+    content: str = Field(min_length=1)
+    source: str = "User import"
+    license: str = "Custom"
+    simDefaults: dict[str, Any] | None = None
+
+
+class AuditLogResponse(BaseModel):
+    id: str
+    actorId: str
+    source: str
+    action: str
+    resourceType: str
+    resourceId: str
+    paramsSummary: dict[str, Any]
+    status: str
+    durationMs: int
+    createdAt: datetime

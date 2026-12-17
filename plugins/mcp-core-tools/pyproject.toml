@@ -1,0 +1,13 @@
+[build-system]
+requires = ["hatchling>=1.25.0"]
+build-backend = "hatchling.build"
+
+[project]
+name = "arceda-plugin-mcp-core-tools"
+version = "0.1.0"
+description = "Core MCP toolset plugin for ArcEDA"
+requires-python = ">=3.12,<3.14"
+dependencies = []
+
+[tool.hatch.build.targets.wheel]
+packages = ["arceda_mcp_core_tools"]

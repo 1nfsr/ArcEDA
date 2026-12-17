@@ -1,9 +1,10 @@
 """FastAPI application factory, DI wiring, REST routes, health probes, and WebSocket endpoint."""
 
+import asyncio
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 
 from fastapi import (
     Depends,
@@ -34,20 +35,28 @@ from ..domain.ports import (
     DocumentRevisionRecord,
     ProjectRecord,
     RequestContext,
+    StoragePort,
 )
+from ..domain.svg_renderer import render_schematic_png, render_schematic_svg
+from ..infra.audit_repository import SqlAlchemyAuditRepository
 from ..infra.auth import AuthProvider, build_auth_provider
 from ..infra.auth_repository import SqlAlchemyApiTokenRepository
 from ..infra.config import Settings
 from ..infra.db import Base, check_db_ready, create_db_engine, create_session_factory
+from ..infra.event_bus import ProjectEventBus
+from ..infra.library_repository import SqlAlchemyLibraryRepository
 from ..infra.repositories import SqlAlchemyDocumentRepository, SqlAlchemyProjectRepository
+from ..infra.s3_storage import S3Storage
 from ..infra.sandbox import SandboxLimits
 from ..infra.sim_repository import SimulationJobRecord, SqlAlchemySimulationRepository
 from ..infra.storage import LocalFilesystemStorage
+from ..mcp.server import McpJsonRpcDispatcher
 from ..plugins.host import PluginHost
 from .schemas import (
     ApiTokenCreatedResponse,
     ApiTokenCreateRequest,
     ApiTokenResponse,
+    AuditLogResponse,
     AuthMeResponse,
     DocumentCommandRequest,
     DocumentCreateRequest,
@@ -57,6 +66,7 @@ from .schemas import (
     DocumentSaveRequest,
     ExampleImportResponse,
     ExampleSummaryResponse,
+    LibraryImportRequest,
     LibraryItemResponse,
     LoginRequest,
     PluginResponse,
@@ -76,13 +86,15 @@ class AppContainer:
     engine: Engine
     auth: AuthProvider
     tokens: SqlAlchemyApiTokenRepository
+    audits: SqlAlchemyAuditRepository
+    event_bus: ProjectEventBus
     plugin_host: PluginHost
     projects: ProjectService
     documents: DocumentService
     libraries: LibraryService
     simulations: SimulationService
     plugins: PluginService
-    storage: LocalFilesystemStorage
+    storage: StoragePort
 
 
 def _to_project_dto(rec: ProjectRecord) -> ProjectResponse:
@@ -163,7 +175,22 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     doc_repo = SqlAlchemyDocumentRepository(sf)
     sim_repo = SqlAlchemySimulationRepository(sf)
     token_repo = SqlAlchemyApiTokenRepository(sf)
-    storage = LocalFilesystemStorage(cfg.storage_dir)
+    audit_repo = SqlAlchemyAuditRepository(sf)
+    lib_repo = SqlAlchemyLibraryRepository(sf)
+    event_bus = ProjectEventBus()
+
+    storage: StoragePort
+    if cfg.storage_backend == "s3":
+        storage = S3Storage(
+            bucket=cfg.s3_bucket,
+            endpoint_url=cfg.s3_endpoint or None,
+            access_key=cfg.s3_access_key or None,
+            secret_key=cfg.s3_secret_key or None,
+            region_name=cfg.s3_region,
+        )
+    else:
+        storage = LocalFilesystemStorage(cfg.storage_dir)
+
     doc_service = DocumentService(
         doc_repo=doc_repo,
         project_repo=project_repo,
@@ -171,7 +198,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         autosave_window_sec=cfg.autosave_merge_window_sec,
         autosave_max_count=cfg.autosave_max_count,
     )
-    lib_service = LibraryService(plugin_host=plugin_host)
+    lib_service = LibraryService(plugin_host=plugin_host, library_repo=lib_repo)
     sim_service = SimulationService(
         sim_repo=sim_repo,
         documents=doc_service,
@@ -188,6 +215,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         engine=engine,
         auth=build_auth_provider(cfg, token_repo=token_repo),
         tokens=token_repo,
+        audits=audit_repo,
+        event_bus=event_bus,
         plugin_host=plugin_host,
         projects=ProjectService(repo=project_repo, plugin_host=plugin_host),
         documents=doc_service,
@@ -196,9 +225,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         plugins=PluginService(host=plugin_host),
         storage=storage,
     )
+    mcp_dispatcher = McpJsonRpcDispatcher(container, read_only=cfg.mcp_read_only)
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
+        container.event_bus.bind_loop(asyncio.get_running_loop())
         container.plugin_host.discover_and_load(cfg.plugins_dirs)
         yield
         engine.dispose()
@@ -465,6 +496,23 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             )
         )
 
+    @app.get("/api/v1/documents/{document_id}/preview")
+    def preview_document(
+        document_id: str,
+        ctx: CtxDep,
+        format: Literal["svg", "png"] = Query(default="svg"),
+        theme: Literal["light", "dark"] = Query(default="light"),
+        style: Literal["ansi", "iec"] = Query(default="ansi"),
+    ) -> Response:
+        doc = container.documents.get_document(document_id, ctx)
+        if doc.kind != "schematic":
+            raise ValidationError("Preview is only supported for schematic documents.")
+        if format == "png":
+            png = render_schematic_png(doc.content, theme=theme, style=style)
+            return Response(content=png, media_type="image/png")
+        svg = render_schematic_svg(doc.content, theme=theme, style=style)
+        return Response(content=svg, media_type="image/svg+xml")
+
     # --- Libraries & Built-in Examples ---
     @app.get("/api/v1/libraries")
     def list_libraries(ctx: CtxDep) -> list[dict[str, str]]:
@@ -477,7 +525,6 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         q: str = Query(default=""),
         category: str | None = Query(default=None),
     ) -> list[LibraryItemResponse]:
-        _ = ctx
         return [
             LibraryItemResponse(
                 id=item.id,
@@ -490,8 +537,21 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 license=item.license,
                 data=item.data,
             )
-            for item in container.libraries.search_items(q, category)
+            for item in container.libraries.search_items(q, category, owner_id=ctx.owner_id)
         ]
+
+    @app.post("/api/v1/libraries/import", status_code=201)
+    def import_library(body: LibraryImportRequest, ctx: WriteCtxDep) -> dict[str, Any]:
+        imported = container.libraries.import_library_content(
+            format_name=body.format,
+            content=body.content,
+            library_name=body.libraryName,
+            ctx=ctx,
+            source=body.source,
+            license_name=body.license,
+            sim_defaults=body.simDefaults,
+        )
+        return {"importedCount": len(imported), "items": imported}
 
     @app.get("/api/v1/examples", response_model=list[ExampleSummaryResponse])
     def list_examples(ctx: CtxDep) -> list[ExampleSummaryResponse]:
@@ -607,7 +667,36 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             for p in container.plugins.list_plugins()
         ]
 
-    # --- WebSocket skeleton (with Origin & session checks) ---
+    # --- Audit Logs & MCP Streamable HTTP Endpoint ---
+    @app.get("/api/v1/audit-logs", response_model=list[AuditLogResponse])
+    def list_audit_logs(
+        ctx: CtxDep,
+        limit: int = Query(default=50, ge=1, le=200),
+        offset: int = Query(default=0, ge=0),
+        source: str | None = Query(default=None),
+    ) -> list[AuditLogResponse]:
+        _ = ctx
+        return [
+            AuditLogResponse(
+                id=row.id,
+                actorId=row.actor_id,
+                source=row.source,
+                action=row.action,
+                resourceType=row.resource_type,
+                resourceId=row.resource_id,
+                paramsSummary=row.params_summary,
+                status=row.status,
+                durationMs=row.duration_ms,
+                createdAt=row.created_at,
+            )
+            for row in container.audits.list_recent(limit=limit, offset=offset, source=source)
+        ]
+
+    @app.post("/mcp")
+    def mcp_endpoint(payload: dict[str, Any], ctx: CtxDep) -> dict[str, Any]:
+        return mcp_dispatcher.handle_request(payload, ctx)
+
+    # --- WebSocket (Origin & session checks + Live Watch EventBus) ---
     @app.websocket("/ws/events")
     async def ws_events(websocket: WebSocket, project_id: str = "") -> None:
         origin = websocket.headers.get("origin")
@@ -624,6 +713,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             return
 
         await websocket.accept()
+        container.event_bus.subscribe(project_id, websocket)
         await websocket.send_json({"event": "connected", "projectId": project_id})
         try:
             while True:
@@ -632,6 +722,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     await websocket.send_json({"event": "pong"})
         except WebSocketDisconnect:
             return
+        finally:
+            container.event_bus.unsubscribe(project_id, websocket)
 
     return app
 

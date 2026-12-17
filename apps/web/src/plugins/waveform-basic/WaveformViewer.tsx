@@ -1,5 +1,11 @@
 import { useEffect, useRef, useState } from "react";
-import type { MeasureResultDto, SimulationJobDto, WavesResponseDto } from "../../api/client.js";
+import type {
+  MeasureResultDto,
+  SimulationJobDto,
+  WaveSeriesDto,
+  WavesResponseDto,
+} from "../../api/client.js";
+import { type Locale, MESSAGES } from "../../i18n.js";
 
 const TRACE_COLORS = [
   "#38bdf8",
@@ -10,6 +16,13 @@ const TRACE_COLORS = [
   "#fb923c",
   "#2dd4bf",
 ];
+
+export interface PinnedTrace {
+  readonly id: string;
+  readonly label: string;
+  readonly analysisType: string;
+  readonly series: WaveSeriesDto;
+}
 
 function formatEng(val: number, unit = ""): string {
   if (!Number.isFinite(val)) return "-";
@@ -40,13 +53,23 @@ interface WaveformViewerProps {
   onToggleChannel: (channel: string) => void;
   measurement: MeasureResultDto | null;
   onMeasureChannel: (channel: string) => void;
+  pinnedTraces: PinnedTrace[];
+  onPinActiveTraces: () => void;
+  onUnpinTrace: (id: string) => void;
+  onZoomWindow?: (xMin?: number, xMax?: number) => void;
+  isZoomed?: boolean;
+  onPopOut?: () => void;
+  isPopOut?: boolean;
+  locale?: Locale;
 }
 
 /**
  * Built-in `arceda.waveform-basic` frontend plugin component:
- *  - OP table summary
- *  - Time / DC multi-channel Canvas plot with dual cursors (X1/X2)
+ *  - OP summary table
+ *  - Time / DC Overlay or Split-Pane Canvas plot + dashed Pinned A/B comparison curves
  *  - AC Native Bode Plot (log-frequency X, dB Magnitude top + Phase deg bottom)
+ *  - Mouse-wheel / Drag-box viewport zoom (re-fetches high-res Min-Max pyramid slices) + Zoom Fit
+ *  - Dual Cursors (X1/X2) & Dual-Screen Pop-Out support
  */
 export function WaveformViewer({
   job,
@@ -55,11 +78,71 @@ export function WaveformViewer({
   onToggleChannel,
   measurement,
   onMeasureChannel,
+  pinnedTraces,
+  onPinActiveTraces,
+  onUnpinTrace,
+  onZoomWindow,
+  isZoomed = false,
+  onPopOut,
+  isPopOut = false,
+  locale = "zh",
 }: WaveformViewerProps) {
+  const t = MESSAGES[locale];
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const [cursor1Frac, setCursor1Frac] = useState<number>(0.25);
   const [cursor2Frac, setCursor2Frac] = useState<number>(0.75);
   const [activeCursor, setActiveCursor] = useState<1 | 2>(1);
+  const [splitPane, setSplitPane] = useState<boolean>(false);
+  const [zoomDrag, setZoomDrag] = useState<{ startFrac: number; endFrac: number } | null>(null);
+  const zoomDragRef = useRef<{ active: boolean; startPx: number; startFrac: number }>({
+    active: false,
+    startPx: 0,
+    startFrac: 0,
+  });
+
+  const matchingPinned = pinnedTraces.filter(
+    (p) => !waves || p.analysisType === waves.analysisType,
+  );
+
+  // Native non-passive wheel listener for smooth waveform X-axis zoom around cursor
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas || !waves || waves.series.length === 0 || waves.analysisType === "op" || !onZoomWindow) {
+      return;
+    }
+    const xs = waves.series[0]!.x;
+    if (xs.length < 2) return;
+    const xMin = xs[0]!;
+    const xMax = xs[xs.length - 1]!;
+    const isAc = waves.analysisType === "ac";
+
+    const handleWheel = (e: WheelEvent) => {
+      e.preventDefault();
+      const rect = canvas.getBoundingClientRect();
+      const padL = 56;
+      const padR = 16;
+      const frac = Math.max(
+        0,
+        Math.min(1, (e.clientX - rect.left - padL) / Math.max(1, rect.width - padL - padR)),
+      );
+      const factor = e.deltaY < 0 ? 0.65 : 1.45;
+      if (isAc && xMin > 0 && xMax > xMin) {
+        const lMin = Math.log10(xMin);
+        const lMax = Math.log10(xMax);
+        const center = lMin + frac * (lMax - lMin);
+        const span = (lMax - lMin) * factor;
+        const nMin = 10 ** (center - frac * span);
+        const nMax = 10 ** (center + (1 - frac) * span);
+        onZoomWindow(nMin, nMax);
+      } else {
+        const center = xMin + frac * (xMax - xMin);
+        const span = (xMax - xMin) * factor;
+        onZoomWindow(center - frac * span, center + (1 - frac) * span);
+      }
+    };
+    canvas.addEventListener("wheel", handleWheel, { passive: false });
+    return () => canvas.removeEventListener("wheel", handleWheel);
+  }, [waves, onZoomWindow]);
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -78,8 +161,8 @@ export function WaveformViewer({
     ctx.fillRect(0, 0, width, height);
 
     const isAc = waves.analysisType === "ac";
-    const padL = 56;
-    const padR = 16;
+    const padL = 58;
+    const padR = 26;
     const padT = 14;
     const padB = 24;
     const plotW = Math.max(20, width - padL - padR);
@@ -101,12 +184,17 @@ export function WaveformViewer({
     const drawPane = (
       top: number,
       paneH: number,
-      yGetter: (s: WavesResponseDto["series"][number]) => number[],
+      activeSeries: WaveSeriesDto[],
+      pinnedForPane: PinnedTrace[],
+      yGetter: (s: WaveSeriesDto) => number[],
       yUnitLabel: string,
+      colorOffset = 0,
+      title?: string,
     ) => {
+      const allForScale = [...activeSeries, ...pinnedForPane.map((p) => p.series)];
       let yMin = Infinity;
       let yMax = -Infinity;
-      for (const s of waves.series) {
+      for (const s of allForScale) {
         for (const v of yGetter(s)) {
           if (v < yMin) yMin = v;
           if (v > yMax) yMax = v;
@@ -121,13 +209,13 @@ export function WaveformViewer({
       yMin -= margin;
       yMax += margin;
 
-      // Grid lines
       ctx.strokeStyle = "#1e293b";
       ctx.lineWidth = 1;
       ctx.fillStyle = "#64748b";
       ctx.font = "10px ui-monospace, SFMono-Regular, monospace";
-      for (let i = 0; i <= 4; i++) {
-        const frac = i / 4;
+      const ticks = paneH < 70 ? 2 : 4;
+      for (let i = 0; i <= ticks; i++) {
+        const frac = i / ticks;
         const y = top + paneH * frac;
         ctx.beginPath();
         ctx.moveTo(padL, y);
@@ -137,11 +225,33 @@ export function WaveformViewer({
         ctx.fillText(formatEng(val, yUnitLabel), 4, y + 3);
       }
 
-      // Series traces
-      waves.series.forEach((s, idx) => {
+      if (title) {
+        ctx.fillStyle = TRACE_COLORS[colorOffset % TRACE_COLORS.length]!;
+        ctx.fillText(title, padL + 6, top + 11);
+      }
+
+      ctx.save();
+      ctx.setLineDash([5, 4]);
+      ctx.globalAlpha = 0.65;
+      pinnedForPane.forEach((pin, idx) => {
+        const ys = yGetter(pin.series);
+        ctx.strokeStyle = TRACE_COLORS[(idx + 3) % TRACE_COLORS.length]!;
+        ctx.lineWidth = 1.4;
+        ctx.beginPath();
+        for (let i = 0; i < pin.series.x.length && i < ys.length; i++) {
+          const px = xToPx(pin.series.x[i]!);
+          const py = top + ((yMax - ys[i]!) / (yMax - yMin)) * paneH;
+          if (i === 0) ctx.moveTo(px, py);
+          else ctx.lineTo(px, py);
+        }
+        ctx.stroke();
+      });
+      ctx.restore();
+
+      activeSeries.forEach((s, idx) => {
         const ys = yGetter(s);
-        ctx.strokeStyle = TRACE_COLORS[idx % TRACE_COLORS.length]!;
-        ctx.lineWidth = 1.6;
+        ctx.strokeStyle = TRACE_COLORS[(idx + colorOffset) % TRACE_COLORS.length]!;
+        ctx.lineWidth = 1.7;
         ctx.beginPath();
         for (let i = 0; i < s.x.length && i < ys.length; i++) {
           const px = xToPx(s.x[i]!);
@@ -155,10 +265,51 @@ export function WaveformViewer({
 
     if (isAc) {
       const halfH = (plotH - 12) / 2;
-      drawPane(padT, halfH, (s) => s.magnitudeDb ?? [], "dB");
-      drawPane(padT + halfH + 12, halfH, (s) => s.phaseDeg ?? [], "°");
+      drawPane(padT, halfH, waves.series, matchingPinned, (s) => s.magnitudeDb ?? [], "dB");
+      drawPane(
+        padT + halfH + 12,
+        halfH,
+        waves.series,
+        matchingPinned,
+        (s) => s.phaseDeg ?? [],
+        "°",
+      );
+    } else if (splitPane && waves.series.length > 1) {
+      const gap = 8;
+      const paneH = Math.max(24, (plotH - gap * (waves.series.length - 1)) / waves.series.length);
+      waves.series.forEach((s, idx) => {
+        const panePins = matchingPinned.filter((p) => p.series.name === s.name);
+        drawPane(
+          padT + idx * (paneH + gap),
+          paneH,
+          [s],
+          panePins,
+          (ser) => ser.y ?? [],
+          s.unit,
+          idx,
+          s.name,
+        );
+      });
     } else {
-      drawPane(padT, plotH, (s) => s.y ?? [], waves.series[0]!.unit);
+      drawPane(
+        padT,
+        plotH,
+        waves.series,
+        matchingPinned,
+        (s) => s.y ?? [],
+        waves.series[0]!.unit,
+      );
+    }
+
+    // Box-zoom overlay
+    if (zoomDrag) {
+      const x1 = padL + Math.min(zoomDrag.startFrac, zoomDrag.endFrac) * plotW;
+      const x2 = padL + Math.max(zoomDrag.startFrac, zoomDrag.endFrac) * plotW;
+      ctx.fillStyle = "rgba(56, 189, 248, 0.18)";
+      ctx.fillRect(x1, padT, x2 - x1, plotH);
+      ctx.strokeStyle = "#38bdf8";
+      ctx.lineWidth = 1;
+      ctx.strokeRect(x1, padT, x2 - x1, plotH);
     }
 
     // X-axis ticks
@@ -171,10 +322,11 @@ export function WaveformViewer({
         isAc && xMin > 0 && xMax > xMin
           ? 10 ** (Math.log10(xMin) + frac * (Math.log10(xMax) - Math.log10(xMin)))
           : xMin + frac * (xMax - xMin);
-      ctx.fillText(formatEng(val, waves.xUnit), px - 18, height - 6);
+      const label = formatEng(val, waves.xUnit);
+      const textX = i === 0 ? padL : i === 4 ? padL + plotW - label.length * 6 : px - 18;
+      ctx.fillText(label, textX, height - 6);
     }
 
-    // Dual cursors X1 / X2
     const drawCursor = (frac: number, color: string, label: string) => {
       const px = padL + frac * plotW;
       ctx.strokeStyle = color;
@@ -190,13 +342,12 @@ export function WaveformViewer({
     };
     drawCursor(cursor1Frac, "#facc15", "X1");
     drawCursor(cursor2Frac, "#f472b6", "X2");
-  }, [waves, cursor1Frac, cursor2Frac]);
+  }, [waves, matchingPinned, splitPane, zoomDrag, cursor1Frac, cursor2Frac]);
 
   if (!job) {
     return (
       <div className="flex h-full items-center justify-center text-xs text-slate-500">
-        Run a simulation (OP / DC / AC / TRAN) to inspect waveforms, or click wires on canvas to
-        cross-probe.
+        {isPopOut ? t.wavePopoutWaiting : t.waveEmpty}
       </div>
     );
   }
@@ -210,13 +361,17 @@ export function WaveformViewer({
     isAc && xMin > 0 && xMax > xMin
       ? 10 ** (Math.log10(xMin) + f * (Math.log10(xMax) - Math.log10(xMin)))
       : xMin + f * (xMax - xMin);
-  const x1Val = fracToX(cursor1Frac);
-  const x2Val = fracToX(cursor2Frac);
-  const dx = Math.abs(x2Val - x1Val);
+  const dx = Math.abs(fracToX(cursor2Frac) - fracToX(cursor1Frac));
+
+  const clientXToFrac = (el: HTMLCanvasElement, clientX: number) => {
+    const rect = el.getBoundingClientRect();
+    const padL = 58;
+    const padR = 16;
+    return Math.max(0, Math.min(1, (clientX - rect.left - padL) / Math.max(1, rect.width - padL - padR)));
+  };
 
   return (
     <div className="flex h-full flex-col gap-1.5 p-2 text-xs">
-      {/* Channel chips & Cursor readout */}
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-1">
           {allCols.map((col, idx) => {
@@ -227,7 +382,7 @@ export function WaveformViewer({
                 type="button"
                 onClick={() => onToggleChannel(col.name)}
                 onDoubleClick={() => onMeasureChannel(col.name)}
-                title="Click to toggle trace · Double-click to measure"
+                title={t.chipTip}
                 className={`rounded border px-2 py-0.5 font-mono text-[11px] ${
                   active
                     ? "border-sky-500/70 bg-sky-500/15 text-slate-100"
@@ -247,22 +402,60 @@ export function WaveformViewer({
               </button>
             );
           })}
+
+          {matchingPinned.map((pin) => (
+            <button
+              key={pin.id}
+              type="button"
+              onClick={() => onUnpinTrace(pin.id)}
+              title={t.pinnedTip}
+              className="rounded border border-dashed border-amber-500/60 bg-amber-500/10 px-2 py-0.5 font-mono text-[11px] text-amber-200 hover:bg-rose-500/20"
+            >
+              📌 {pin.label} ×
+            </button>
+          ))}
         </div>
 
-        <div className="flex items-center gap-2 font-mono text-[11px] text-slate-400">
-          {waves?.downsampled && (
-            <span className="rounded bg-amber-500/15 px-1.5 py-0.5 text-amber-300">
-              Min-Max Pyramid ({waves.totalPoints} pts)
-            </span>
-          )}
+        <div className="flex items-center gap-1.5 font-mono text-[11px] text-slate-400">
           {waves && waves.analysisType !== "op" && (
             <>
+              {!isAc && (
+                <button
+                  type="button"
+                  data-testid="waveform-split-toggle"
+                  onClick={() => setSplitPane((v) => !v)}
+                  className={`rounded border px-1.5 py-0.5 ${
+                    splitPane
+                      ? "border-sky-400 bg-sky-500/20 text-sky-200"
+                      : "border-slate-700 hover:border-slate-500"
+                  }`}
+                >
+                  {splitPane ? t.splitMode : t.overlayMode}
+                </button>
+              )}
+              {onZoomWindow && isZoomed && (
+                <button
+                  type="button"
+                  onClick={() => onZoomWindow(undefined, undefined)}
+                  className="rounded border border-emerald-500/60 bg-emerald-500/15 px-1.5 py-0.5 text-emerald-300"
+                >
+                  {t.zoomFit}
+                </button>
+              )}
+              <button
+                type="button"
+                data-testid="waveform-pin-btn"
+                onClick={onPinActiveTraces}
+                className="rounded border border-slate-700 px-1.5 py-0.5 hover:border-amber-400 hover:text-amber-300"
+              >
+                {t.pinAb}
+              </button>
               <button
                 type="button"
                 onClick={() => setActiveCursor((c) => (c === 1 ? 2 : 1))}
                 className="rounded border border-slate-700 px-1.5 py-0.5 hover:border-slate-500"
               >
-                Move X{activeCursor}
+                X{activeCursor}
               </button>
               <span>
                 ΔX={formatEng(dx, waves.xUnit)}
@@ -270,10 +463,18 @@ export function WaveformViewer({
               </span>
             </>
           )}
+          {onPopOut && !isPopOut && (
+            <button
+              type="button"
+              onClick={onPopOut}
+              className="rounded border border-slate-700 px-1.5 py-0.5 text-sky-300 hover:border-sky-400"
+            >
+              {t.popOut}
+            </button>
+          )}
         </div>
       </div>
 
-      {/* Body: OP summary table OR Canvas Plot */}
       {job.waveformMetadata?.analysisType === "op" ? (
         <div className="grid flex-1 grid-cols-3 gap-2 overflow-y-auto rounded border border-slate-800 bg-slate-950 p-2 font-mono text-[11px]">
           {Object.entries(job.waveformMetadata.opSummary).map(([k, v]) => (
@@ -293,24 +494,50 @@ export function WaveformViewer({
           <canvas
             ref={canvasRef}
             className="h-full w-full cursor-crosshair"
-            onClick={(e) => {
-              const rect = e.currentTarget.getBoundingClientRect();
-              const padL = 56;
-              const padR = 16;
-              const frac = Math.max(
-                0,
-                Math.min(1, (e.clientX - rect.left - padL) / Math.max(1, rect.width - padL - padR)),
-              );
-              if (activeCursor === 1) setCursor1Frac(frac);
-              else setCursor2Frac(frac);
+            onMouseDown={(e) => {
+              if (e.button !== 0) return;
+              const f = clientXToFrac(e.currentTarget, e.clientX);
+              zoomDragRef.current = { active: true, startPx: e.clientX, startFrac: f };
+            }}
+            onMouseMove={(e) => {
+              if (!zoomDragRef.current.active) return;
+              if (Math.abs(e.clientX - zoomDragRef.current.startPx) > 6) {
+                const f = clientXToFrac(e.currentTarget, e.clientX);
+                setZoomDrag({ startFrac: zoomDragRef.current.startFrac, endFrac: f });
+              }
+            }}
+            onMouseUp={(e) => {
+              if (!zoomDragRef.current.active) return;
+              const startPx = zoomDragRef.current.startPx;
+              const startF = zoomDragRef.current.startFrac;
+              zoomDragRef.current.active = false;
+              const endF = clientXToFrac(e.currentTarget, e.clientX);
+              setZoomDrag(null);
+
+              if (Math.abs(e.clientX - startPx) > 8 && onZoomWindow) {
+                const lo = Math.min(startF, endF);
+                const hi = Math.max(startF, endF);
+                if (hi - lo > 0.01) {
+                  onZoomWindow(fracToX(lo), fracToX(hi));
+                }
+              } else {
+                if (activeCursor === 1) setCursor1Frac(endF);
+                else setCursor2Frac(endF);
+              }
+            }}
+            onMouseLeave={() => {
+              zoomDragRef.current.active = false;
+              setZoomDrag(null);
             }}
           />
         </div>
       )}
 
-      {/* Server-computed Feature Metrics Strip */}
       {measurement && (
-        <div className="flex flex-wrap items-center gap-3 rounded bg-slate-950 px-2 py-1 font-mono text-[11px] text-emerald-300">
+        <div
+          data-testid="waveform-metrics"
+          className="flex flex-wrap items-center gap-3 rounded bg-slate-950 px-2 py-1 font-mono text-[11px] text-emerald-300"
+        >
           <span className="font-semibold text-slate-200">{measurement.channel}:</span>
           {measurement.dcGainDb !== undefined && (
             <>

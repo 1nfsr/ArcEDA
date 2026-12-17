@@ -14,6 +14,7 @@ from .contracts import (
     HOST_PLUGIN_API_VERSION,
     AppServicesPort,
     HookHandler,
+    ImporterPlugin,
     LibraryProviderPlugin,
     McpToolSpec,
     NetlistExporterPlugin,
@@ -71,6 +72,10 @@ class PluginContext:
         self._host.library_providers[provider.id] = provider
         self.registered_extensions.append(f"library-provider:{provider.id}")
 
+    def register_importer(self, importer: ImporterPlugin) -> None:
+        self._host.importers[importer.id] = importer
+        self.registered_extensions.append(f"importer:{importer.id}")
+
     def register_mcp_tool(self, tool: McpToolSpec) -> None:
         self._host.mcp_tools[tool.name] = tool
         self.registered_extensions.append(f"mcp-tool:{tool.name}")
@@ -99,6 +104,7 @@ class PluginHost:
         self.simulation_engines: dict[str, SimulationEnginePlugin] = {}
         self.netlist_exporters: dict[str, NetlistExporterPlugin] = {}
         self.library_providers: dict[str, LibraryProviderPlugin] = {}
+        self.importers: dict[str, ImporterPlugin] = {}
         self.mcp_tools: dict[str, McpToolSpec] = {}
         self.hooks: dict[str, list[tuple[str, HookHandler]]] = {}
 

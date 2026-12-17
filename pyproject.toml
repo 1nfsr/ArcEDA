@@ -31,6 +31,8 @@ known-first-party = [
     "arceda_server",
     "arceda_example_noop",
     "arceda_library_builtin",
+    "arceda_library_kicad",
+    "arceda_mcp_core_tools",
     "arceda_spice_ngspice",
     "schema",
 ]
@@ -46,11 +48,13 @@ mypy_path = [
     "apps/server/src",
     "plugins/example-noop",
     "plugins/library-builtin",
+    "plugins/library-kicad",
+    "plugins/mcp-core-tools",
     "plugins/spice-ngspice",
 ]
 
 [[tool.mypy.overrides]]
-module = ["celery.*", "redis.*"]
+module = ["celery.*", "redis.*", "boto3.*", "resvg_py.*"]
 ignore_missing_imports = true
 
 [tool.pytest.ini_options]

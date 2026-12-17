@@ -1,0 +1,23 @@
+# Standalone remote compute node Compose file for multi-node distributed worker deployment.
+# Connect this node to the control plane's Redis & MinIO/S3 over an encrypted VPN (WireGuard/Tailscale) or TLS.
+services:
+  worker-spice:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile.worker-spice
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=256m
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      ARCEDA_DATABASE_URL: ${ARCEDA_DATABASE_URL}
+      ARCEDA_REDIS_URL: ${ARCEDA_REDIS_URL}
+      ARCEDA_STORAGE_BACKEND: s3
+      ARCEDA_S3_ENDPOINT: ${ARCEDA_S3_ENDPOINT}
+      ARCEDA_S3_BUCKET: ${ARCEDA_S3_BUCKET:-arceda}
+      ARCEDA_S3_ACCESS_KEY: ${ARCEDA_S3_ACCESS_KEY}
+      ARCEDA_S3_SECRET_KEY: ${ARCEDA_S3_SECRET_KEY}
+      ARCEDA_S3_REGION: ${ARCEDA_S3_REGION:-us-east-1}
+      ARCEDA_PLUGINS_DIRS: '["/app/plugins"]'
+    restart: unless-stopped

@@ -119,6 +119,13 @@ class LibraryProviderPlugin(Protocol):
     def list_examples(self) -> list[ExampleCircuitSpec]: ...
 
 
+class ImporterPlugin(Protocol):
+    id: str
+    supported_formats: set[str]
+
+    def parse(self, content: str, format_name: str, **options: Any) -> list[dict[str, Any]]: ...
+
+
 class AppServicesPort(Protocol):
     """Restricted application service facade exposed to plugins (never raw DB)."""
 

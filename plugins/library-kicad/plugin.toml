@@ -1,0 +1,12 @@
+id = "arceda.library-kicad"
+name = "KiCad Symbol & SPICE Model Importer"
+version = "0.1.0"
+api_version = "0.1"
+kind = ["importer"]
+entry = "arceda_library_kicad:register"
+description = "Imports KiCad .kicad_sym libraries with Y-axis negation normalization and custom SPICE .model/.subckt definitions."
+capabilities = ["import-kicad-sym", "import-spice-model"]
+
+[config_schema]
+type = "object"
+additionalProperties = false

@@ -164,6 +164,17 @@ export interface AuthMeDto {
   scopes: string[];
 }
 
+export interface DocumentRevisionDto {
+  id: string;
+  documentId: string;
+  revision: number;
+  kind: "autosave" | "checkpoint";
+  actorId: string;
+  source: string;
+  message: string;
+  createdAt: string;
+}
+
 async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
   const res = await fetch(url, {
     ...init,
@@ -198,12 +209,19 @@ export const apiClient = {
     }),
   listDocuments: (projectId: string) =>
     requestJson<DocumentDto[]>(`/api/v1/projects/${projectId}/documents`),
-  createDocument: (projectId: string, name: string, kind = "schematic") =>
+  createDocument: (
+    projectId: string,
+    name: string,
+    kind = "schematic",
+    content?: SchematicDocument | SimulationConfigDocument,
+  ) =>
     requestJson<DocumentDto>(`/api/v1/projects/${projectId}/documents`, {
       method: "POST",
-      body: JSON.stringify({ kind, name }),
+      body: JSON.stringify({ kind, name, content: content ?? null }),
     }),
   getDocument: (documentId: string) => requestJson<DocumentDto>(`/api/v1/documents/${documentId}`),
+  listRevisions: (documentId: string) =>
+    requestJson<DocumentRevisionDto[]>(`/api/v1/documents/${documentId}/revisions`),
   saveDocument: (
     documentId: string,
     baseRevision: number,
@@ -225,6 +243,34 @@ export const apiClient = {
       method: "POST",
       body: JSON.stringify({ baseRevision, command, kind: "checkpoint", message }),
     }),
+  restoreRevision: (
+    documentId: string,
+    targetRevision: number,
+    baseRevision: number,
+    message = "Rollback via Live Watch",
+  ) =>
+    requestJson<DocumentDto>(`/api/v1/documents/${documentId}/revisions/${targetRevision}/restore`, {
+      method: "POST",
+      body: JSON.stringify({ baseRevision, message }),
+    }),
+  getPreviewUrl: (
+    documentId: string,
+    format: "svg" | "png",
+    theme: "light" | "dark",
+    style: "ansi" | "iec",
+  ) => `/api/v1/documents/${documentId}/preview?format=${format}&theme=${theme}&style=${style}`,
+  importLibrary: (
+    format: "kicad_sym" | "spice_model",
+    libraryName: string,
+    content: string,
+  ) =>
+    requestJson<{ importedCount: number; items: Array<{ id: string; name: string }> }>(
+      "/api/v1/libraries/import",
+      {
+        method: "POST",
+        body: JSON.stringify({ format, libraryName, content }),
+      },
+    ),
   listPlugins: () => requestJson<PluginDto[]>("/api/v1/plugins"),
   listLibraryItems: (q = "") =>
     requestJson<LibraryItemDto[]>(`/api/v1/libraries/items?q=${encodeURIComponent(q)}`),

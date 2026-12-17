@@ -1,0 +1,12 @@
+id = "arceda.mcp-core-tools"
+name = "ArcEDA Core MCP Tool Suite"
+version = "0.1.0"
+api_version = "0.1"
+kind = ["mcp-tool"]
+entry = "arceda_mcp_core_tools:register"
+description = "Core MCP tools for projects, topology summary, SVG visual self-check, semantic circuit building, simulation, waveform sampling, and measurements."
+capabilities = ["mcp"]
+
+[config_schema]
+type = "object"
+additionalProperties = false

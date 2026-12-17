@@ -17,8 +17,15 @@ class Settings(BaseSettings):
         description="PostgreSQL URL in production; SQLite supported for local tests/dev.",
     )
     redis_url: str = Field(default="redis://localhost:6379/0")
+    storage_backend: Literal["local", "s3"] = Field(default="local")
     storage_dir: Path = Field(default=Path("./data/storage"))
+    s3_endpoint: str = Field(default="")
+    s3_bucket: str = Field(default="arceda")
+    s3_access_key: str = Field(default="")
+    s3_secret_key: str = Field(default="")
+    s3_region: str = Field(default="us-east-1")
     plugins_dirs: list[Path] = Field(default_factory=lambda: [Path("plugins")])
+    mcp_read_only: bool = Field(default=False)
 
     auth_mode: Literal["none", "single_user"] = Field(default="none")
     single_user_owner_id: str = Field(default="local-owner")

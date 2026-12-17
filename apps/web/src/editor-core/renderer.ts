@@ -1,4 +1,4 @@
-import { transformPinToUm, umToMm } from "@arceda/core";
+import { pointKey, pointToUm, transformPinToUm, umToMm } from "@arceda/core";
 import type {
   GraphicPrimitive,
   Point,
@@ -10,9 +10,20 @@ import { Camera, snapToGridMm } from "./camera.js";
 import { buildOrthogonalWirePoints } from "./hitTest.js";
 import { SchematicSpatialIndex } from "./spatialIndex.js";
 
+export interface DragPreviewState {
+  readonly elementIds: ReadonlySet<string>;
+  readonly dx: number;
+  readonly dy: number;
+  readonly rubberBand: boolean;
+}
+
 export interface OverlayState {
   cursorWorld: Point | null;
   selectedIds: ReadonlySet<string>;
+  highlightedIds: ReadonlySet<string>;
+  dragPreview: DragPreviewState | null;
+  theme: "dark" | "light";
+  symbolStyle: "ansi" | "iec";
   marqueeRect: { start: Point; end: Point } | null;
   wireStart: Point | null;
   wireHorizontalFirst: boolean;
@@ -57,6 +68,10 @@ export class DualLayerCanvasRenderer implements RendererPort {
   private overlay: OverlayState = {
     cursorWorld: null,
     selectedIds: new Set<string>(),
+    highlightedIds: new Set<string>(),
+    dragPreview: null,
+    theme: "dark",
+    symbolStyle: "ansi",
     marqueeRect: null,
     wireStart: null,
     wireHorizontalFirst: true,
@@ -100,10 +115,18 @@ export class DualLayerCanvasRenderer implements RendererPort {
   }
 
   setOverlayState(patch: Partial<OverlayState>): void {
-    const selChanged =
-      patch.selectedIds !== undefined && patch.selectedIds !== this.overlay.selectedIds;
+    const dragActivityChanged =
+      patch.dragPreview !== undefined &&
+      Boolean(patch.dragPreview) !== Boolean(this.overlay.dragPreview);
+    const staticNeedsRedraw =
+      dragActivityChanged ||
+      (patch.selectedIds !== undefined && patch.selectedIds !== this.overlay.selectedIds) ||
+      (patch.highlightedIds !== undefined &&
+        patch.highlightedIds !== this.overlay.highlightedIds) ||
+      (patch.theme !== undefined && patch.theme !== this.overlay.theme) ||
+      (patch.symbolStyle !== undefined && patch.symbolStyle !== this.overlay.symbolStyle);
     this.overlay = { ...this.overlay, ...patch };
-    if (selChanged) {
+    if (staticNeedsRedraw) {
       this.invalidateStatic();
     }
     this.invalidateOverlay();
@@ -247,7 +270,11 @@ export class DualLayerCanvasRenderer implements RendererPort {
     strokeColor: string,
     pinColor: string,
   ): void {
-    for (const prim of sym.graphics) {
+    const prims =
+      this.overlay.symbolStyle === "iec" && sym.graphicsIec && sym.graphicsIec.length > 0
+        ? sym.graphicsIec
+        : sym.graphics;
+    for (const prim of prims) {
       this.drawPrimitive(ctx, prim, origin, rotation, mirrorX, mirrorY, strokeColor);
     }
     ctx.fillStyle = pinColor;
@@ -263,8 +290,9 @@ export class DualLayerCanvasRenderer implements RendererPort {
 
   private renderStaticLayer(): void {
     const ctx = this.staticCtx;
+    const isLight = this.overlay.theme === "light";
     ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
-    ctx.fillStyle = "#0b1120";
+    ctx.fillStyle = isLight ? "#f8fafc" : "#0b1120";
     ctx.fillRect(0, 0, this.widthPx, this.heightPx);
 
     this.drawGrid(ctx);
@@ -284,13 +312,23 @@ export class DualLayerCanvasRenderer implements RendererPort {
     );
 
     // Wires
+    const draggingSet = this.overlay.dragPreview?.elementIds ?? null;
     ctx.lineCap = "round";
     ctx.lineJoin = "round";
     for (const wire of sheet.wires) {
       if (!visibleIds.has(wire.id) || wire.points.length < 2) continue;
       const isSelected = this.overlay.selectedIds.has(wire.id);
-      ctx.strokeStyle = isSelected ? "#f472b6" : "#38bdf8";
-      ctx.lineWidth = Math.max(isSelected ? 2.8 : 1.7, 0.254 * this.camera.scale);
+      const isHighlighted = this.overlay.highlightedIds.has(wire.id);
+      ctx.save();
+      if (draggingSet?.has(wire.id)) ctx.globalAlpha = 0.25;
+      ctx.strokeStyle = isSelected
+        ? "#f472b6"
+        : isHighlighted
+          ? "#a855f7"
+          : isLight
+            ? "#0284c7"
+            : "#38bdf8";
+      ctx.lineWidth = Math.max(isSelected || isHighlighted ? 2.8 : 1.7, 0.254 * this.camera.scale);
       ctx.beginPath();
       const first = this.camera.worldToScreen(wire.points[0]);
       ctx.moveTo(first.x, first.y);
@@ -299,16 +337,24 @@ export class DualLayerCanvasRenderer implements RendererPort {
         ctx.lineTo(sp.x, sp.y);
       }
       ctx.stroke();
+      ctx.restore();
     }
 
     // Junctions
     for (const junc of sheet.junctions) {
       if (!visibleIds.has(junc.id)) continue;
       const sp = this.camera.worldToScreen(junc.at);
-      ctx.fillStyle = this.overlay.selectedIds.has(junc.id) ? "#f472b6" : "#38bdf8";
+      ctx.save();
+      if (draggingSet?.has(junc.id)) ctx.globalAlpha = 0.25;
+      ctx.fillStyle = this.overlay.selectedIds.has(junc.id)
+        ? "#f472b6"
+        : isLight
+          ? "#0284c7"
+          : "#38bdf8";
       ctx.beginPath();
       ctx.arc(sp.x, sp.y, Math.max(3.2, 0.42 * this.camera.scale), 0, Math.PI * 2);
       ctx.fill();
+      ctx.restore();
     }
 
     // Components
@@ -316,12 +362,19 @@ export class DualLayerCanvasRenderer implements RendererPort {
       if (!visibleIds.has(comp.id)) continue;
       const sym = this.doc.libSymbols[comp.symbol];
       const isSelected = this.overlay.selectedIds.has(comp.id);
+      const isHighlighted = this.overlay.highlightedIds.has(comp.id);
+      ctx.save();
+      if (draggingSet?.has(comp.id)) ctx.globalAlpha = 0.25;
       const stroke = isSelected
         ? "#f472b6"
-        : comp.excludeFromSim
-          ? "#64748b"
-          : "#fbbf24";
-      const pinColor = isSelected ? "#f472b6" : "#f43f5e";
+        : isHighlighted
+          ? "#a855f7"
+          : comp.excludeFromSim
+            ? "#64748b"
+            : isLight
+              ? "#b45309"
+              : "#fbbf24";
+      const pinColor = isSelected ? "#f472b6" : isLight ? "#dc2626" : "#f43f5e";
 
       if (sym && sym.graphics.length > 0) {
         this.drawSymbol(
@@ -345,14 +398,15 @@ export class DualLayerCanvasRenderer implements RendererPort {
       const center = this.camera.worldToScreen(comp.at);
       if (!sym?.isPowerSymbol) {
         ctx.font = "600 11px ui-monospace, SFMono-Regular, monospace";
-        ctx.fillStyle = isSelected ? "#f9a8d4" : "#fde68a";
+        ctx.fillStyle = isSelected ? "#ec4899" : isLight ? "#0f172a" : "#fde68a";
         ctx.fillText(comp.ref, center.x + 10, center.y - 12);
         const val = comp.properties["value"];
         if (val) {
-          ctx.fillStyle = "#94a3b8";
+          ctx.fillStyle = isLight ? "#475569" : "#94a3b8";
           ctx.fillText(val, center.x + 10, center.y + 20);
         }
       }
+      ctx.restore();
     }
 
     // Net Labels
@@ -361,11 +415,21 @@ export class DualLayerCanvasRenderer implements RendererPort {
       if (!visibleIds.has(label.id)) continue;
       const sp = this.camera.worldToScreen(label.at);
       const isSelected = this.overlay.selectedIds.has(label.id);
-      ctx.fillStyle = isSelected ? "#f472b6" : "#4ade80";
+      const isHighlighted = this.overlay.highlightedIds.has(label.id);
+      ctx.save();
+      if (draggingSet?.has(label.id)) ctx.globalAlpha = 0.25;
+      ctx.fillStyle = isSelected
+        ? "#f472b6"
+        : isHighlighted
+          ? "#a855f7"
+          : isLight
+            ? "#15803d"
+            : "#4ade80";
       ctx.beginPath();
       ctx.arc(sp.x, sp.y, 2.8, 0, Math.PI * 2);
       ctx.fill();
       ctx.fillText(label.name, sp.x + 5, sp.y - 5);
+      ctx.restore();
     }
 
     // SPICE Directives
@@ -373,7 +437,7 @@ export class DualLayerCanvasRenderer implements RendererPort {
     for (const dir of sheet.directives) {
       if (!visibleIds.has(dir.id)) continue;
       const sp = this.camera.worldToScreen(dir.at);
-      ctx.fillStyle = dir.enabled === false ? "#475569" : "#c084fc";
+      ctx.fillStyle = dir.enabled === false ? "#64748b" : isLight ? "#7e22ce" : "#c084fc";
       dir.text.split("\n").forEach((line, idx) => {
         ctx.fillText(line, sp.x, sp.y + idx * 14);
       });
@@ -381,6 +445,7 @@ export class DualLayerCanvasRenderer implements RendererPort {
   }
 
   private drawGrid(ctx: CanvasRenderingContext2D): void {
+    const isLight = this.overlay.theme === "light";
     const rect = this.camera.getVisibleWorldRect(this.widthPx, this.heightPx);
     let step = this.gridMm;
     while (step * this.camera.scale < 10) {
@@ -390,7 +455,7 @@ export class DualLayerCanvasRenderer implements RendererPort {
     const startX = Math.floor(rect.minX / step) * step;
     const startY = Math.floor(rect.minY / step) * step;
 
-    ctx.fillStyle = "#1e293b";
+    ctx.fillStyle = isLight ? "#cbd5e1" : "#1e293b";
     for (let x = startX; x <= rect.maxX; x += step) {
       for (let y = startY; y <= rect.maxY; y += step) {
         const sp = this.camera.worldToScreen({ x, y });
@@ -399,7 +464,7 @@ export class DualLayerCanvasRenderer implements RendererPort {
     }
 
     const origin = this.camera.worldToScreen({ x: 0, y: 0 });
-    ctx.strokeStyle = "#334155";
+    ctx.strokeStyle = isLight ? "#94a3b8" : "#334155";
     ctx.lineWidth = 1;
     ctx.beginPath();
     ctx.moveTo(origin.x - 10, origin.y);
@@ -429,6 +494,131 @@ export class DualLayerCanvasRenderer implements RendererPort {
       ctx.lineWidth = 1.2;
       ctx.strokeRect(rx, ry, rw, rh);
       ctx.setLineDash([]);
+    }
+
+    // Live 60 FPS Drag Preview (moving components, wires, labels, junctions + live rubber-band wires)
+    if (this.overlay.dragPreview && this.doc) {
+      const { elementIds, dx, dy, rubberBand } = this.overlay.dragPreview;
+      const sheet = this.doc.sheets[0];
+      const movedPins = new Map<string, Point>();
+
+      ctx.save();
+      ctx.globalAlpha = 0.92;
+
+      // Live moved components
+      for (const comp of sheet.components) {
+        if (!elementIds.has(comp.id)) continue;
+        const sym = this.doc.libSymbols[comp.symbol];
+        const nextAt: Point = { x: comp.at.x + dx, y: comp.at.y + dy };
+        if (sym && sym.graphics.length > 0) {
+          this.drawSymbol(
+            ctx,
+            sym,
+            nextAt,
+            comp.rotation,
+            comp.mirrorX,
+            comp.mirrorY,
+            "#38bdf8",
+            "#f472b6",
+          );
+          if (rubberBand) {
+            for (const pin of sym.pins) {
+              const oldUm = transformPinToUm(
+                comp.at,
+                comp.rotation,
+                comp.mirrorX,
+                comp.mirrorY,
+                pin.at,
+              );
+              movedPins.set(pointKey(oldUm), {
+                x: umToMm(oldUm.x) + dx,
+                y: umToMm(oldUm.y) + dy,
+              });
+            }
+          }
+        }
+        const center = this.camera.worldToScreen(nextAt);
+        if (!sym?.isPowerSymbol) {
+          ctx.font = "600 11px ui-monospace, SFMono-Regular, monospace";
+          ctx.fillStyle = "#38bdf8";
+          ctx.fillText(comp.ref, center.x + 10, center.y - 12);
+          const val = comp.properties["value"];
+          if (val) {
+            ctx.fillStyle = "#7dd3fc";
+            ctx.fillText(val, center.x + 10, center.y + 20);
+          }
+        }
+      }
+
+      // Live moved wires + live orthogonal rubber-band wires
+      ctx.lineCap = "round";
+      ctx.lineJoin = "round";
+      for (const wire of sheet.wires) {
+        if (wire.points.length < 2) continue;
+        if (elementIds.has(wire.id)) {
+          ctx.strokeStyle = "#38bdf8";
+          ctx.lineWidth = 2;
+          ctx.beginPath();
+          const f = this.camera.worldToScreen({
+            x: wire.points[0].x + dx,
+            y: wire.points[0].y + dy,
+          });
+          ctx.moveTo(f.x, f.y);
+          for (let i = 1; i < wire.points.length; i++) {
+            const p = this.camera.worldToScreen({
+              x: wire.points[i]!.x + dx,
+              y: wire.points[i]!.y + dy,
+            });
+            ctx.lineTo(p.x, p.y);
+          }
+          ctx.stroke();
+        } else if (rubberBand && movedPins.size > 0) {
+          const firstMoved = movedPins.get(pointKey(pointToUm(wire.points[0])));
+          const lastMoved = movedPins.get(
+            pointKey(pointToUm(wire.points[wire.points.length - 1]!)),
+          );
+          if (!firstMoved && !lastMoved) continue;
+          const pts =
+            firstMoved && lastMoved
+              ? wire.points.map((p) => ({ x: p.x + dx, y: p.y + dy }))
+              : firstMoved
+                ? buildOrthogonalWirePoints(firstMoved, wire.points[wire.points.length - 1]!, true)
+                : buildOrthogonalWirePoints(wire.points[0], lastMoved!, true);
+          ctx.strokeStyle = "#38bdf8";
+          ctx.setLineDash([5, 3]);
+          ctx.lineWidth = 2;
+          ctx.beginPath();
+          const f = this.camera.worldToScreen(pts[0]!);
+          ctx.moveTo(f.x, f.y);
+          for (let i = 1; i < pts.length; i++) {
+            const p = this.camera.worldToScreen(pts[i]!);
+            ctx.lineTo(p.x, p.y);
+          }
+          ctx.stroke();
+          ctx.setLineDash([]);
+        }
+      }
+
+      // Live moved labels & junctions
+      ctx.font = "600 11px ui-monospace, SFMono-Regular, monospace";
+      for (const lbl of sheet.labels) {
+        if (!elementIds.has(lbl.id)) continue;
+        const sp = this.camera.worldToScreen({ x: lbl.at.x + dx, y: lbl.at.y + dy });
+        ctx.fillStyle = "#38bdf8";
+        ctx.beginPath();
+        ctx.arc(sp.x, sp.y, 2.8, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillText(lbl.name, sp.x + 5, sp.y - 5);
+      }
+      for (const junc of sheet.junctions) {
+        if (!elementIds.has(junc.id)) continue;
+        const sp = this.camera.worldToScreen({ x: junc.at.x + dx, y: junc.at.y + dy });
+        ctx.fillStyle = "#38bdf8";
+        ctx.beginPath();
+        ctx.arc(sp.x, sp.y, 3.5, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.restore();
     }
 
     if (!this.overlay.cursorWorld) return;

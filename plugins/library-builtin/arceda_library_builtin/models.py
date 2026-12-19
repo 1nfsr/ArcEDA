@@ -83,7 +83,8 @@ BUILTIN_SPICE_MODELS: dict[str, str] = {
             ".ends LDO_3V3_MACRO",
         ]
     ),
-    # Generic 5-pin open-collector comparator: pins IN+ IN- V+ V- OUT (needs external pull-up on OUT)
+    # Generic 5-pin open-collector comparator: pins IN+ IN- V+ V- OUT
+    # (needs external pull-up on OUT)
     "COMP_OC": "\n".join(
         [
             ".subckt COMP_OC inp inm vpos vneg out",
@@ -94,7 +95,8 @@ BUILTIN_SPICE_MODELS: dict[str, str] = {
             ".ends COMP_OC",
         ]
     ),
-    # Generic SPDT electromechanical relay: pins COIL+ COIL- COM NO NC (5V coil ~125 ohm, pulls in >3.5V)
+    # Generic SPDT electromechanical relay: pins COIL+ COIL- COM NO NC
+    # (5V coil ~125 ohm, pulls in >3.5V)
     "RELAY_SPDT_MACRO": "\n".join(
         [
             ".subckt RELAY_SPDT_MACRO cp cm com no nc",

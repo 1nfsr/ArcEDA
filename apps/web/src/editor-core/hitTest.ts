@@ -185,3 +185,31 @@ export function buildOrthogonalWirePoints(
     { x: umToMm(ex), y: umToMm(ey) },
   ];
 }
+
+export function hitPin(doc: SchematicDocument, at: Point, radius: number) {
+  let nearest: SchematicDocument["sheets"][0]["components"][number] | undefined;
+  for (const comp of doc.sheets[0].components) {
+    for (const pin of doc.libSymbols[comp.symbol]?.pins ?? []) {
+      const p = transformPinToUm(comp.at, comp.rotation, comp.mirrorX, comp.mirrorY, pin.at);
+      const distance = Math.hypot(umToMm(p.x) - at.x, umToMm(p.y) - at.y);
+      if (distance < radius) {
+        radius = distance;
+        nearest = comp;
+      }
+    }
+  }
+  return nearest;
+}
+
+// Match exporter.py's instance naming and SPICE positive current convention.
+export function branchProbe(doc: SchematicDocument, comp: SchematicDocument["sheets"][0]["components"][number]) {
+  const sym = doc.libSymbols[comp.symbol];
+  const defaults = sym?.simDefaults;
+  if (!defaults || comp.excludeFromSim || sym.pins.length !== 2) return;
+  const order = comp.simOverride?.pinOrder?.length ? comp.simOverride.pinOrder : defaults.pinOrder;
+  const type = defaults.deviceType.toUpperCase();
+  if (order.length !== 2 || type === "NONE") return;
+  const ref = comp.ref.trim().replace(/[^a-zA-Z0-9_]/g, "_").toUpperCase();
+  const name = ref.startsWith(type) ? ref : type + ref;
+  return { channel: `I(${name})`, direction: order.join(" → ") };
+}

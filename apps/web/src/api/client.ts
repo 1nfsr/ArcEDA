@@ -294,6 +294,8 @@ export const apiClient = {
       method: "POST",
       body: JSON.stringify({ documentId, config, configDocId: configDocId ?? null }),
     }),
+  getSimulation: (jobId: string) =>
+    requestJson<SimulationJobDto>(`/api/v1/simulations/${jobId}`),
   getSimulationArtifacts: (jobId: string) =>
     requestJson<SimulationArtifactsDto>(`/api/v1/simulations/${jobId}/artifacts`),
   getSimulationWaves: (

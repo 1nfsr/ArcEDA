@@ -23,9 +23,9 @@ def _resolve_symbol(app: Any, symbol_id: str, owner_id: str) -> dict[str, Any]:
     raise ValidationError(f"Symbol not found in libraries: {symbol_id}")
 
 
-def _build_circuit_summary(doc_content: dict[str, Any]) -> dict[str, Any]:
+def _build_circuit_summary(doc_content: dict[str, Any], models: dict[str, str]) -> dict[str, Any]:
     conn = resolve_connectivity(doc_content)
-    validation = validate_and_build_netlist(doc_content)
+    validation = validate_and_build_netlist(doc_content, models=models)
 
     pin_to_net: dict[tuple[str, str], str] = {}
     net_pin_counts: dict[str, int] = {}
@@ -275,7 +275,9 @@ def _tool_place_and_connect_circuit(
         "revision": updated.revision,
         "previousRevision": prev_rev,
         "affectedIds": affected_ids,
-        "summary": _build_circuit_summary(updated.content),
+        "summary": _build_circuit_summary(
+            updated.content, app.libraries.collect_spice_models(ctx.owner_id)
+        ),
     }
 
 
@@ -394,24 +396,17 @@ def register(ctx: Any) -> None:
             name="create_project",
             description="Create a new ArcEDA project (optionally with an initial schematic).",
             scope="write",
-            handler=lambda app, rctx, args: (
-                lambda p: {
-                    "id": p.id,
-                    "name": p.name,
-                    "description": p.description,
-                    "schematicId": (
-                        app.documents.create_document(
-                            p.id, "schematic", str(args.get("schematicName", "main")), None, rctx
-                        ).id
-                        if args.get("createSchematic", True)
-                        else None
-                    ),
-                }
-            )(
-                app.projects.create_project(
-                    str(args["name"]), str(args.get("description", "")), rctx
-                )
-            ),
+            input_schema={
+                "type": "object",
+                "required": ["name"],
+                "properties": {
+                    "name": {"type": "string"},
+                    "description": {"type": "string"},
+                    "createSchematic": {"type": "boolean", "default": True},
+                    "schematicName": {"type": "string", "default": "main"},
+                },
+            },
+            handler=_handle_create_project,
         ),
         McpToolSpec(
             name="get_document",
@@ -435,11 +430,18 @@ def register(ctx: Any) -> None:
                 "resolved nets, floating pins, and pre-simulation validation issues."
             ),
             scope="read",
+            input_schema={
+                "type": "object",
+                "required": ["documentId"],
+                "properties": {"documentId": {"type": "string"}},
+            },
             handler=lambda app, rctx, args: (
                 lambda d: {
                     "documentId": d.id,
                     "revision": d.revision,
-                    **_build_circuit_summary(d.content),
+                    **_build_circuit_summary(
+                        d.content, app.libraries.collect_spice_models(rctx.owner_id)
+                    ),
                 }
             )(app.documents.get_document(str(args["documentId"]), rctx)),
         ),
@@ -450,12 +452,32 @@ def register(ctx: Any) -> None:
                 "for multimodal visual self-check."
             ),
             scope="read",
+            input_schema={
+                "type": "object",
+                "required": ["documentId"],
+                "properties": {
+                    "documentId": {"type": "string"},
+                    "format": {"type": "string", "enum": ["svg", "png"], "default": "svg"},
+                    "theme": {"type": "string", "enum": ["light", "dark"], "default": "light"},
+                    "style": {"type": "string", "enum": ["ansi", "iec"], "default": "ansi"},
+                },
+            },
             handler=_handle_render_preview,
         ),
         McpToolSpec(
             name="apply_document_commands",
             description="Apply atomic document commands (or batch) with revision locking.",
             scope="write",
+            input_schema={
+                "type": "object",
+                "required": ["documentId", "command"],
+                "properties": {
+                    "documentId": {"type": "string"},
+                    "baseRevision": {"type": "integer"},
+                    "command": {"type": "object"},
+                    "message": {"type": "string"},
+                },
+            },
             handler=lambda app, rctx, args: _handle_apply_commands(app, rctx, args),
         ),
         McpToolSpec(
@@ -465,6 +487,28 @@ def register(ctx: Any) -> None:
                 "or GND symbols via atomic batch commands."
             ),
             scope="write",
+            input_schema={
+                "type": "object",
+                "required": ["documentId", "components"],
+                "properties": {
+                    "documentId": {"type": "string"},
+                    "baseRevision": {"type": "integer"},
+                    "components": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "required": ["symbol", "ref"],
+                            "properties": {
+                                "symbol": {"type": "string"},
+                                "ref": {"type": "string"},
+                                "value": {"type": "string"},
+                                "pins": {"type": "object"},
+                            },
+                        },
+                    },
+                    "directives": {"type": "array", "items": {"type": "string"}},
+                },
+            },
             handler=_tool_place_and_connect_circuit,
         ),
         McpToolSpec(
@@ -517,21 +561,15 @@ def register(ctx: Any) -> None:
             name="run_simulation",
             description="Run sandboxed ngspice simulation (op, dc, ac, or tran) on a schematic.",
             scope="write",
-            handler=lambda app, rctx, args: (
-                lambda j: {
-                    "jobId": j.id,
-                    "status": j.status,
-                    "engineVersion": j.engine_version,
-                    "error": j.error,
-                    "waveformMetadata": app.simulations.get_job_metadata(j),
-                }
-            )(
-                app.simulations.submit_simulation(
-                    document_id=str(args["documentId"]),
-                    config=dict(args["config"]),
-                    ctx=rctx,
-                )
-            ),
+            input_schema={
+                "type": "object",
+                "required": ["documentId", "config"],
+                "properties": {
+                    "documentId": {"type": "string"},
+                    "config": {"type": "object"},
+                },
+            },
+            handler=_handle_run_simulation,
         ),
         McpToolSpec(
             name="get_simulation",
@@ -575,6 +613,16 @@ def register(ctx: Any) -> None:
                 "overshootPct, frequencyHz, dcGainDb, peakGainDb, bandwidth3dbHz)."
             ),
             scope="read",
+            input_schema={
+                "type": "object",
+                "required": ["jobId", "channel"],
+                "properties": {
+                    "jobId": {"type": "string"},
+                    "channel": {"type": "string"},
+                    "xMin": {"type": "number"},
+                    "xMax": {"type": "number"},
+                },
+            },
             handler=lambda app, rctx, args: app.simulations.measure_channel(
                 job_id=str(args["jobId"]),
                 channel=str(args["channel"]),
@@ -593,6 +641,60 @@ def register(ctx: Any) -> None:
 
     for spec in tools:
         ctx.register_mcp_tool(spec)
+
+
+def _handle_create_project(app: Any, rctx: RequestContext, args: dict[str, Any]) -> dict[str, Any]:
+    p = app.projects.create_project(str(args["name"]), str(args.get("description", "")), rctx)
+    sch_id: str | None = None
+    if args.get("createSchematic", True):
+        sch = app.documents.create_document(
+            p.id, "schematic", str(args.get("schematicName", "main")), None, rctx
+        )
+        sch_id = sch.id
+    app.event_bus.publish_sync(
+        p.id,
+        {
+            "event": "project.created",
+            "projectId": p.id,
+            "name": p.name,
+            "schematicId": sch_id,
+            "source": "mcp",
+        },
+    )
+    return {
+        "id": p.id,
+        "name": p.name,
+        "description": p.description,
+        "schematicId": sch_id,
+    }
+
+
+def _handle_run_simulation(app: Any, rctx: RequestContext, args: dict[str, Any]) -> dict[str, Any]:
+    doc_id = str(args["documentId"])
+    j = app.simulations.submit_simulation(
+        document_id=doc_id,
+        config=dict(args["config"]),
+        ctx=rctx,
+    )
+    meta = app.simulations.get_job_metadata(j)
+    app.event_bus.publish_sync(
+        j.project_id,
+        {
+            "event": "simulation.finished",
+            "jobId": j.id,
+            "projectId": j.project_id,
+            "documentId": doc_id,
+            "status": j.status,
+            "source": "mcp",
+        },
+    )
+    return {
+        "jobId": j.id,
+        "status": j.status,
+        "engineVersion": j.engine_version,
+        "error": j.error,
+        "waveformMetadata": meta,
+    }
 
 
 def _handle_render_preview(app: Any, rctx: RequestContext, args: dict[str, Any]) -> dict[str, Any]:

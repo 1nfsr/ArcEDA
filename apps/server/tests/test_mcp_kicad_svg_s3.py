@@ -348,3 +348,56 @@ def test_mcp_agent_closed_loop_semantic_build_preview_simulate_tune_and_audit(
         assert "mcp:place_and_connect_circuit" in actions
         assert "mcp:run_simulation" in actions
         assert any(a["action"] == "mcp:create_project" and a["status"] == "error" for a in audits)
+
+
+@pytest.mark.skipif(not HAS_NGSPICE, reason="ngspice required")
+def test_kicad_reverse_binding(tmp_path: Path) -> None:
+    with _make_client(tmp_path) as client:
+        source = SAMPLE_KICAD_SYM.replace('"Reference" "R"', '"Reference" "U"')
+        source = source.replace("0 3.81 270", "-3.81 0 0").replace("0 -3.81 90", "3.81 0 180")
+        model = ".subckt BUF OUT IN\nE1 MID 0 IN 0 2\nR1 MID OUT 1k\n.ends BUF"
+        for fmt, content in [("kicad_sym", source), ("spice_model", model)]:
+            response = client.post(
+                "/api/v1/libraries/import",
+                json={
+                    "format": fmt,
+                    "libraryName": "Test",
+                    "content": content,
+                },
+            )
+            assert response.status_code == 201
+        symbol = client.get("/api/v1/libraries/items?q=R_Custom").json()[0]["data"]
+        assert not symbol["simDefaults"]
+        project = client.post("/api/v1/projects", json={"name": "Buffer"}).json()["id"]
+        rc = client.post(f"/api/v1/projects/{project}/examples/example-rc-lowpass").json()
+        doc = rc["schematic"]
+        url = "/api/v1/documents/" + doc["id"]
+        circuit = doc["content"]
+        circuit["libSymbols"][symbol["id"]] = symbol
+        component = next(c for c in circuit["sheets"][0]["components"] if c["ref"] == "R1")
+        component.update(symbol=symbol["id"], ref="U1")
+        for order in [["2"], ["2", "2"], ["3", "1"], ["2", "1"]]:
+            component["simOverride"] = {"modelRef": "BUF", "pinOrder": order}
+            saved = client.patch(
+                url,
+                json={"baseRevision": doc["revision"], "content": circuit, "kind": "checkpoint"},
+            )
+            assert saved.status_code == 200, saved.text
+            doc = saved.json()
+            result = client.post(url + "/validate", json={}).json()
+            if order != ["2", "1"]:
+                assert any(i["code"] == "invalid_pin_order" for i in result["issues"])
+        assert "XU1 VOUT VIN BUF" in result["netlist"]
+        job = client.post(
+            "/api/v1/simulations",
+            json={
+                "documentId": doc["id"],
+                "config": rc["simulationConfigs"][0]["content"],
+            },
+        ).json()
+        assert job["status"] == "succeeded", job
+        metrics = client.post(
+            f"/api/v1/simulations/{job['id']}/measure", json={"channel": "V(VOUT)"}
+        ).json()
+        assert metrics["dcGainDb"] == pytest.approx(6.02, abs=0.05)
+        assert 950 < metrics["bandwidth3dbHz"] < 1050

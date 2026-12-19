@@ -35,6 +35,9 @@ class McpToolSpec:
     description: str
     scope: Literal["read", "write"]
     handler: Callable[..., Any]
+    input_schema: dict[str, Any] = field(
+        default_factory=lambda: {"type": "object", "properties": {}}
+    )
 
 
 @dataclass(frozen=True, slots=True)

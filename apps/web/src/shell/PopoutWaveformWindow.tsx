@@ -23,7 +23,9 @@ export function PopoutWaveformWindow() {
   const [pinnedTraces, setPinnedTraces] = useState<PinnedTrace[]>([]);
 
   useEffect(() => {
-    const bc = new BroadcastChannel(WAVEFORM_CHANNEL_NAME);
+    const bc = new BroadcastChannel(
+      new URLSearchParams(location.search).get("channel") ?? WAVEFORM_CHANNEL_NAME,
+    );
     bc.onmessage = (ev: MessageEvent<WaveformSyncMessage>) => {
       if (ev.data.type === "sync") {
         setJob(ev.data.job ?? null);
@@ -38,7 +40,9 @@ export function PopoutWaveformWindow() {
   }, []);
 
   const relayToggle = (ch: string) => {
-    const bc = new BroadcastChannel(WAVEFORM_CHANNEL_NAME);
+    const bc = new BroadcastChannel(
+      new URLSearchParams(location.search).get("channel") ?? WAVEFORM_CHANNEL_NAME,
+    );
     bc.postMessage({ type: "toggle_channel", channel: ch } satisfies WaveformSyncMessage);
     bc.close();
   };

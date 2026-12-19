@@ -102,7 +102,13 @@ class SqlAlchemyLibraryRepository:
                         category=str(item.data.get("category", "Imported")),
                         name=item.name,
                         description=str(item.data.get("description", f"Imported from {lib.name}")),
-                        data=copy.deepcopy(item.data),
+                        data=copy.deepcopy(
+                            {
+                                k: v
+                                for k, v in item.data.items()
+                                if kind_val != "symbol" or k not in {"kind", "category"}
+                            }
+                        ),
                         source=lib.source,
                         license=lib.license,
                     )

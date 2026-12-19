@@ -81,7 +81,19 @@ function isGroundName(name: string): boolean {
 }
 
 export function resolveConnectivity(doc: SchematicDocument): ConnectivityResult {
+  const { nets, diagnostics } = resolveSheet(doc);
+  return { nets, diagnostics };
+}
+
+export interface PinOwner {
+    component: SchematicDocument["sheets"][0]["components"][number];
+    pin: SchematicDocument["libSymbols"][string]["pins"][number];
+    pt: PointUm;
+}
+
+export function resolveSheet(doc: SchematicDocument) {
   const sheet = doc.sheets[0];
+  const owners = new Map<NetNode, PinOwner>();
   const dsu = new UnionFind();
   const segments: SegmentUm[] = [];
   const wireEndpointPoints: PointUm[] = [];
@@ -117,7 +129,7 @@ export function resolveConnectivity(doc: SchematicDocument): ConnectivityResult 
     }
   }
 
-  const pinEntries: Array<{ key: string; pt: PointUm; ref: string; pinNumber: string }> = [];
+  const pinEntries: Array<{ key: string; pt: PointUm; node: NetNode }> = [];
   const powerAttachments: Array<{ key: string; name: string }> = [];
   const powerFirstKeyByLower = new Map<string, string>();
 
@@ -129,7 +141,9 @@ export function resolveConnectivity(doc: SchematicDocument): ConnectivityResult 
       const pt = transformPinToUm(comp.at, comp.rotation, comp.mirrorX, comp.mirrorY, pin.at);
       const pk = pointKey(pt);
       dsu.add(pk);
-      pinEntries.push({ key: pk, pt, ref: comp.ref, pinNumber: pin.number });
+      const node = { ref: comp.ref, pinNumber: pin.number };
+      owners.set(node, { component: comp, pin, pt });
+      pinEntries.push({ key: pk, pt, node });
 
       if (sym.isPowerSymbol && sym.powerNetName) {
         const pName = sym.powerNetName.trim();
@@ -199,7 +213,7 @@ export function resolveConnectivity(doc: SchematicDocument): ConnectivityResult 
 
   for (const p of pinEntries) {
     const g = ensureGroup(dsu.find(p.key));
-    g.nodes.push({ ref: p.ref, pinNumber: p.pinNumber });
+    g.nodes.push(p.node);
   }
   for (const pwr of powerAttachments) {
     const g = ensureGroup(dsu.find(pwr.key));
@@ -304,5 +318,5 @@ export function resolveConnectivity(doc: SchematicDocument): ConnectivityResult 
             : 0,
   );
 
-  return { nets, diagnostics };
+  return { nets, diagnostics, owners, anonymous: new Set(anonymousNets) };
 }

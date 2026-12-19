@@ -169,6 +169,20 @@ def test_real_ngspice_all_four_golden_examples_and_dc_sweep(tmp_path: Path) -> N
         assert "V(VOUT)" in col_names
         assert "I(R1)" in col_names  # verified .option savecurrents cross-probing!
 
+        assert "I(R1)" not in {c["name"] for c in ac_job["waveformMetadata"]["columns"]}
+        result = client.get(
+            f"/api/v1/simulations/{tran_job['id']}/waves?channels=V(VIN),V(VOUT),I(R1),I(V1)&maxPoints=100000"
+        ).json()
+        signals = {c["name"]: c for c in result["series"]}
+        assert signals["I(R1)"]["unit"] == signals["I(V1)"]["unit"] == "A"
+        current = signals["I(R1)"]["y"]
+        assert max(map(abs, current)) > 1e-6
+        expected = [(a - b) / 1000 for a, b in zip(
+            signals["V(VIN)"]["y"], signals["V(VOUT)"]["y"], strict=True
+        )]
+        assert current == pytest.approx(expected, abs=1e-9)
+        assert signals["I(V1)"]["y"] == pytest.approx([-i for i in current], abs=1e-9)
+
         # DC sweep on V1 from 0V to 5V
         dc_cfg: dict[str, Any] = {
             "schemaVersion": 1,
@@ -237,3 +251,103 @@ def test_real_ngspice_all_four_golden_examples_and_dc_sweep(tmp_path: Path) -> N
         arts = client.get(f"/api/v1/simulations/{opamp_job['id']}/artifacts").json()
         assert ".subckt IDEAL_OPAMP" in arts["netlist"]
         assert "XU1" in arts["netlist"]
+
+
+@pytest.mark.skipif(not HAS_NGSPICE, reason="ngspice binary not installed on PATH")
+def test_real_ngspice_expanded_builtin_models_zener_pot_vcvs_and_7805(tmp_path: Path) -> None:
+    """Verify new built-in models (BZX84C5V1, POT_STD, VCVS, LM7805, TP) in real ngspice."""
+    with _make_client(tmp_path) as client:
+        # Build a multi-subcircuit test bench via MCP semantic builder:
+        # 1) 12V -> 1k -> 5.1V Zener (V_ZENER ≈ 5.1V)
+        # 2) 10V -> POT_STD (wiper=0.3 -> V_POT ≈ 3.0V) -> VCVS gain=2 (V_AMP ≈ 6.0V)
+        # 3) 12V -> LM7805_MACRO -> 5.0V (V_5V ≈ 5.0V) + TP utility skipped cleanly
+        def call_mcp(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
+            r = client.post(
+                "/mcp",
+                json={
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "method": "tools/call",
+                    "params": {"name": name, "arguments": arguments},
+                },
+            ).json()
+            assert "result" in r, r
+            return r["result"]["structuredContent"]  # type: ignore[no-any-return]
+
+        created = call_mcp("create_project", {"name": "ExpandedLibBench"})
+        doc_id = created["schematicId"]
+        call_mcp(
+            "place_and_connect_circuit",
+            {
+                "documentId": doc_id,
+                "components": [
+                    {
+                        "symbol": "builtin:VDC",
+                        "ref": "V1",
+                        "value": "12",
+                        "pins": {"1": "V12", "2": "GND"},
+                    },
+                    {
+                        "symbol": "builtin:R",
+                        "ref": "R1",
+                        "value": "1k",
+                        "pins": {"1": "V12", "2": "VZ"},
+                    },
+                    {
+                        "symbol": "builtin:DZ",
+                        "ref": "D1",
+                        "value": "BZX84C5V1",
+                        "pins": {"1": "GND", "2": "VZ"},
+                    },
+                    {
+                        "symbol": "builtin:POT",
+                        "ref": "RV1",
+                        "value": "Rtotal=10k wiper=0.25",
+                        "pins": {"1": "V12", "2": "VPOT", "3": "GND"},
+                    },
+                    {
+                        "symbol": "builtin:VCVS",
+                        "ref": "E1",
+                        "value": "2",
+                        "pins": {"1": "VAMP", "2": "GND", "3": "VPOT", "4": "GND"},
+                    },
+                    {
+                        "symbol": "builtin:REG7805",
+                        "ref": "U1",
+                        "value": "LM7805_MACRO",
+                        "pins": {"1": "V12", "2": "GND", "3": "V5"},
+                    },
+                    {
+                        "symbol": "builtin:R",
+                        "ref": "RL",
+                        "value": "1k",
+                        "pins": {"1": "V5", "2": "GND"},
+                    },
+                    {"symbol": "builtin:TP", "ref": "TP1", "pins": {"1": "V5"}},
+                ],
+            },
+        )
+        sim = call_mcp(
+            "run_simulation",
+            {
+                "documentId": doc_id,
+                "config": {
+                    "schemaVersion": 1,
+                    "kind": "simulation-config",
+                    "id": "op-bench",
+                    "name": "OP",
+                    "targetDocumentId": doc_id,
+                    "engine": "arceda.spice-ngspice",
+                    "saveAll": True,
+                    "analysis": {"type": "op"},
+                    "probes": [],
+                    "directives": [],
+                },
+            },
+        )
+        assert sim["status"] == "succeeded", sim
+        op = sim["waveformMetadata"]["opSummary"]
+        assert 4.9 < op["V(VZ)"] < 5.3
+        assert op["V(VPOT)"] == pytest.approx(3.0, abs=0.05)
+        assert op["V(VAMP)"] == pytest.approx(6.0, abs=0.1)
+        assert op["V(V5)"] == pytest.approx(5.0, abs=0.05)

@@ -175,8 +175,8 @@ class SimulationService:
         if doc.kind != "schematic":
             raise ValidationError("Validation requires a schematic document.")
 
-        build = validate_and_build_netlist(doc.content, sim_config)
         models = self._libs.collect_spice_models(owner_id=ctx.owner_id)
+        build = validate_and_build_netlist(doc.content, sim_config, models)
         issues = list(build.issues)
 
         engine = self._plugins.simulation_engines.get(engine_id)
@@ -211,8 +211,8 @@ class SimulationService:
         if engine is None:
             raise ValidationError(f"Simulation engine plugin not loaded: {engine_id}")
 
-        build = validate_and_build_netlist(doc.content, config)
         models = self._libs.collect_spice_models(owner_id=ctx.owner_id)
+        build = validate_and_build_netlist(doc.content, config, models)
         all_issues = [*build.issues, *engine.validate(build.netlist, config, models)]
         errors = [i for i in all_issues if i.severity == "error"]
         if errors:
@@ -273,13 +273,13 @@ class SimulationService:
             doc_content = json.loads(
                 self._storage.get_bytes(f"{prefix}/schematic.json").decode("utf-8")
             )
-            build = validate_and_build_netlist(doc_content, job.config)
             if self._storage.exists(f"{prefix}/models.json"):
                 models = json.loads(
                     self._storage.get_bytes(f"{prefix}/models.json").decode("utf-8")
                 )
             else:
                 models = self._libs.collect_spice_models()
+            build = validate_and_build_netlist(doc_content, job.config, models)
             input_files = engine.build_input(build.netlist, job.config, models)
 
             if input_files:

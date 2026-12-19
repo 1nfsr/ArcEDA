@@ -57,9 +57,35 @@ class NetlistBuildResult:
         return any(i.severity == "error" for i in self.issues)
 
 
+def model_terminals(text: str) -> tuple[str, list[str]]:
+    header = re.sub(r"\n\s*\+", " ", text.strip()).splitlines()
+    if not header:
+        return "", []
+    fields = re.split(r"[\s(),]+", re.split(r"[;$]", header[0])[0].strip())
+    if len(fields) >= 3 and fields[0].lower() == ".subckt":
+        pins = []
+        for token in fields[2:]:
+            if "=" in token or token.lower().startswith("params:"):
+                break
+            if token:
+                pins.append(token)
+        return "X", pins
+    if len(fields) >= 3 and fields[0].lower() == ".model":
+        return {
+            "D": ("D", ["A", "K"]),
+            "NPN": ("Q", ["C", "B", "E"]),
+            "PNP": ("Q", ["C", "B", "E"]),
+            "NMOS": ("M", ["D", "G", "S", "B"]),
+            "PMOS": ("M", ["D", "G", "S", "B"]),
+            "SW": ("S", ["+", "-", "C+", "C-"]),
+        }.get(fields[2].upper(), ("", []))
+    return "", []
+
+
 def validate_and_build_netlist(
     doc: dict[str, Any],
     sim_config: dict[str, Any] | None = None,
+    models: dict[str, str] | None = None,
 ) -> NetlistBuildResult:
     """Resolve connectivity, run Phase 1 pre-sim topology checks, and build NetlistIR."""
     connectivity = resolve_connectivity(doc)
@@ -131,6 +157,20 @@ def validate_and_build_netlist(
 
         sim_defaults = sym.get("simDefaults")
         sim_override = comp.get("simOverride") or {}
+        model = sim_override.get("modelRef")
+        if model and models is not None:
+            device, terminals = model_terminals(models.get(model, ""))
+            if not device or not terminals:
+                issues.append(
+                    ValidationIssue(
+                        severity="error",
+                        code="invalid_model",
+                        message=f"{ref}: unknown or unsupported model {model}",
+                        ref=ref,
+                    )
+                )
+                continue
+            sim_defaults = {"deviceType": device, "pinOrder": []}
         if not sim_defaults:
             issues.append(
                 ValidationIssue(
@@ -143,7 +183,30 @@ def validate_and_build_netlist(
             continue
 
         device_type = str(sim_defaults["deviceType"]).upper()
+        if device_type == "NONE":
+            continue
         pin_order = list(sim_override.get("pinOrder") or sim_defaults.get("pinOrder") or [])
+        if sim_override.get("pinOrder") is not None or model:
+            order = sim_override.get("pinOrder")
+            numbers = {str(pin["number"]) for pin in sym["pins"]}
+            count = (
+                len(terminals) if model and models is not None else len(sim_defaults["pinOrder"])
+            )
+            if (
+                not order
+                or len(order) != count
+                or len(set(order)) != count
+                or not set(order) <= numbers
+            ):
+                issues.append(
+                    ValidationIssue(
+                        severity="error",
+                        code="invalid_pin_order",
+                        message=f"{ref}: expected {count} distinct symbol pins",
+                        ref=ref,
+                    )
+                )
+                continue
         if not pin_order:
             issues.append(
                 ValidationIssue(

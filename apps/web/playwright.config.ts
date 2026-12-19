@@ -13,26 +13,34 @@ export default defineConfig({
     headless: true,
     viewport: { width: 1440, height: 900 },
   },
-  webServer: [
-    {
-      command:
-        `ARCEDA_AUTH_MODE=none ` +
-        `ARCEDA_DATABASE_URL="sqlite:///${repoRoot}/data/e2e_test.db" ` +
-        `ARCEDA_STORAGE_DIR="${repoRoot}/data/e2e_storage" ` +
-        `ARCEDA_PLUGINS_DIRS='["${repoRoot}/plugins"]' ` +
-        `ARCEDA_ALLOWED_ORIGINS='["http://127.0.0.1:5174","http://localhost:5174"]' ` +
-        `uv run uvicorn arceda_server.api.app:app --host 127.0.0.1 --port 8001`,
-      cwd: repoRoot,
-      url: "http://127.0.0.1:8001/health",
-      reuseExistingServer: false,
-      timeout: 30_000,
-    },
-    {
-      command: "VITE_API_PROXY_TARGET=http://127.0.0.1:8001 pnpm exec vite --port 5174 --host 127.0.0.1",
-      cwd: import.meta.dirname,
-      url: "http://127.0.0.1:5174",
-      reuseExistingServer: false,
-      timeout: 30_000,
-    },
-  ],
+  // MCP Live Watch sends workspace-wide events. Give its two clients a separate backend.
+  webServer: [0, 1].flatMap((index) => {
+    const api = 8001 + index;
+    const web = 5174 + index;
+    const prefix = index ? "e2e_mcp" : "e2e";
+    const output = "node_modules/.cache/" + prefix;
+    return [
+      {
+        command:
+          `ARCEDA_AUTH_MODE=none ` +
+          `ARCEDA_DATABASE_URL="sqlite:///${repoRoot}/data/${prefix}_test.db" ` +
+          `ARCEDA_STORAGE_DIR="${repoRoot}/data/${prefix}_storage" ` +
+          `ARCEDA_PLUGINS_DIRS='["${repoRoot}/plugins"]' ` +
+          `ARCEDA_ALLOWED_ORIGINS='["http://127.0.0.1:${web}","http://localhost:${web}"]' ` +
+          `uv run uvicorn arceda_server.api.app:app --host 127.0.0.1 --port ${api}`,
+        cwd: repoRoot,
+        url: `http://127.0.0.1:${api}/health`,
+        reuseExistingServer: false,
+        timeout: 30_000,
+      },
+      {
+        // Serve an immutable test build without dev HMR or writes to the user's dist.
+        command: `pnpm exec vite build --outDir ${output} && VITE_API_PROXY_TARGET=http://127.0.0.1:${api} pnpm exec vite preview --outDir ${output} --strictPort --port ${web} --host 127.0.0.1`,
+        cwd: import.meta.dirname,
+        url: `http://127.0.0.1:${web}`,
+        reuseExistingServer: false,
+        timeout: 30_000,
+      },
+    ];
+  }),
 });

@@ -98,11 +98,16 @@ def export_spice_netlist(
             lines.append(f"{inst} {' '.join(nodes)} {val or '1k'}")
         elif comp.device_type in ("V", "I"):
             lines.append(f"{inst} {' '.join(nodes)} {val or 'DC 0'}")
-        elif comp.device_type in ("D", "Q", "M", "X"):
+        elif comp.device_type in ("E", "G", "F", "H"):
+            lines.append(f"{inst} {' '.join(nodes)} {val or '1'}")
+        elif comp.device_type in ("D", "Q", "M", "S", "X"):
             model_name = comp.model_ref or val
             if model_name:
                 referenced_models.add(model_name)
             extra = comp.parameters.get("params", "").strip()
+            # For X subcircuits (e.g. POT_STD), allow key=val params directly in value field
+            if not extra and comp.device_type == "X" and "=" in val:
+                extra = val
             tail = f"{model_name} {extra}".strip() if extra else model_name
             lines.append(f"{inst} {' '.join(nodes)} {tail}")
         else:

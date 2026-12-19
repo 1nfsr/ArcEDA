@@ -486,15 +486,22 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     def restore_revision(
         document_id: str, revision: int, body: DocumentRestoreRequest, ctx: WriteCtxDep
     ) -> DocumentResponse:
-        return _to_doc_dto(
-            container.documents.restore_revision(
-                document_id=document_id,
-                target_revision=revision,
-                base_revision=body.baseRevision,
-                ctx=ctx,
-                message=body.message,
-            )
+        restored = container.documents.restore_revision(
+            document_id=document_id,
+            target_revision=revision,
+            base_revision=body.baseRevision,
+            ctx=ctx,
+            message=body.message,
         )
+        container.event_bus.publish_sync(
+            restored.project_id,
+            {
+                "event": "document.restored",
+                "documentId": restored.id,
+                "revision": restored.revision,
+            },
+        )
+        return _to_doc_dto(restored)
 
     @app.get("/api/v1/documents/{document_id}/preview")
     def preview_document(
@@ -525,6 +532,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         q: str = Query(default=""),
         category: str | None = Query(default=None),
     ) -> list[LibraryItemResponse]:
+        from ..domain.netlist import model_terminals
+
         return [
             LibraryItemResponse(
                 id=item.id,
@@ -535,7 +544,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 description=item.description,
                 source=item.source,
                 license=item.license,
-                data=item.data,
+                data={**item.data, "terminals": model_terminals(item.data.get("spiceText", ""))[1]}
+                if item.kind == "model"
+                else item.data,
             )
             for item in container.libraries.search_items(q, category, owner_id=ctx.owner_id)
         ]
@@ -693,8 +704,15 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         ]
 
     @app.post("/mcp")
-    def mcp_endpoint(payload: dict[str, Any], ctx: CtxDep) -> dict[str, Any]:
-        return mcp_dispatcher.handle_request(payload, ctx)
+    def mcp_endpoint(payload: dict[str, Any], ctx: CtxDep) -> Response:
+        result = mcp_dispatcher.handle_request(payload, ctx)
+        if result is None:
+            return Response(status_code=status.HTTP_202_ACCEPTED)
+        return JSONResponse(content=result)
+
+    @app.delete("/mcp", status_code=204)
+    def mcp_close_session(ctx: CtxDep) -> None:
+        _ = ctx
 
     # --- WebSocket (Origin & session checks + Live Watch EventBus) ---
     @app.websocket("/ws/events")

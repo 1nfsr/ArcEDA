@@ -1,5 +1,7 @@
+import { ModelBinding } from "./ModelBinding.js";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { resolveConnectivity } from "@arceda/core";
+import { Pcb } from "./Pcb.js";
+import { pcbSource, digitalExample, digitalSymbol, gates, gateOf, simulateDigital, checkElectrical, resolveSheet } from "@arceda/core";
 import type {
   AnalysisConfig,
   DocumentCommand,
@@ -35,6 +37,9 @@ import { DocumentHistory } from "../editor-core/history.js";
 import {
   buildOrthogonalWirePoints,
   hitTestSchematic,
+  branchProbe,
+  hitPin,
+  resolveWireNetName,
   needsAutoTJunction,
 } from "../editor-core/hitTest.js";
 import { DualLayerCanvasRenderer } from "../editor-core/renderer.js";
@@ -82,7 +87,7 @@ import { RevisionHistoryModal } from "./RevisionHistoryModal.js";
 
 type EditorTool = "select" | "drag" | "wire" | "place" | "label" | "probe";
 type LeftTab = "project" | "library";
-type BottomTab = "waveform" | "validation" | "log" | "mcp";
+type BottomTab = "digital" | "erc" | "waveform" | "validation" | "log" | "mcp";
 
 interface McpLiveEvent {
   id: string;
@@ -114,6 +119,8 @@ export function Workbench() {
   const [activeProject, setActiveProject] = useState<ProjectDto | null>(null);
   const [documents, setDocuments] = useState<DocumentDto[]>([]);
   const [activeDocMeta, setActiveDocMeta] = useState<DocumentDto | null>(null);
+  const [hydratedId, setHydratedId] = useState<string | null>(null);
+  const [importing, setImporting] = useState(false);
   const [schematic, setSchematic] = useState<SchematicDocument | null>(null);
   const [plugins, setPlugins] = useState<PluginDto[]>([]);
   const [libraryItems, setLibraryItems] = useState<LibraryItemDto[]>([]);
@@ -230,9 +237,13 @@ export function Workbench() {
     setLogs((prev) => [`[${new Date().toLocaleTimeString()}] ${msg}`, ...prev].slice(0, 80));
   }, []);
 
+  const bootstrapGeneration = useRef(0);
+  const [workspaceReady, setWorkspaceReady] = useState(false);
   const bootstrapWorkspace = useCallback(async () => {
+    const generation = ++bootstrapGeneration.current;
     try {
       const me = await apiClient.authMe();
+      if (generation !== bootstrapGeneration.current) return;
       setAuthState(me);
       if (!me.authenticated) return;
       const [prjs, pls, items, exs] = await Promise.all([
@@ -241,6 +252,8 @@ export function Workbench() {
         apiClient.listLibraryItems(),
         apiClient.listExamples(),
       ]);
+      if (generation !== bootstrapGeneration.current) return;
+      setWorkspaceReady(true);
       setProjects(prjs);
       setPlugins(pls);
       setLibraryItems(items);
@@ -259,8 +272,12 @@ export function Workbench() {
   // Initial load: auth check, projects, plugins, library items, built-in examples
   useEffect(() => {
     void bootstrapWorkspace();
+    return () => { bootstrapGeneration.current++; };
   }, [bootstrapWorkspace]);
 
+  const followProject = useRef<string | null>(null);
+  const projectsRef = useRef(projects);
+  projectsRef.current = projects;
   // Load project documents
   useEffect(() => {
     if (!activeProject) {
@@ -269,16 +286,30 @@ export function Workbench() {
       setSchematic(null);
       return;
     }
+    let cancelled = false;
+    const following = followProject.current === activeProject.id;
+    followProject.current = null;
     void (async () => {
       try {
         const docs = await apiClient.listDocuments(activeProject.id);
-        setDocuments(docs);
-        const firstSch = docs.find((d) => d.kind === "schematic") ?? null;
-        setActiveDocMeta(firstSch);
+        if (cancelled || (following && syncStateRef.current !== "saved")) return;
+        // A user may import or select a document while this snapshot is in flight.
+        // Keep new documents and newer revisions, including MCP updates.
+        setDocuments(prev => {
+          const merged = new Map(prev.filter(d => d.projectId === activeProject.id).map(d => [d.id, d]));
+          for (const doc of docs) {
+            const current = merged.get(doc.id);
+            if (!current || current.revision < doc.revision) merged.set(doc.id, doc);
+          }
+          return [...merged.values()];
+        });
+        const firstSch = docs.find(d => d.kind === "schematic") ?? null;
+        setActiveDocMeta(current => current?.projectId === activeProject.id ? current : firstSch);
       } catch (err) {
         appendLog(`Failed to load documents: ${String(err)}`);
       }
     })();
+    return () => { cancelled = true; };
   }, [activeProject, appendLog]);
 
   // Hydrate active schematic + check IndexedDB local draft recovery
@@ -297,6 +328,7 @@ export function Workbench() {
       const initial =
         draft && draft.baseRevision === activeDocMeta.revision ? draft.content : serverDoc;
       historyRef.current.reset(initial);
+      setHydratedId(activeDocMeta.id);
       setSchematic(initial);
       setSelectedIds(new Set());
       setDirectivesText(initial.sheets[0].directives.map((d) => d.text).join("\n"));
@@ -380,24 +412,50 @@ export function Workbench() {
     placingRotation,
   ]);
 
-  // WebSocket MCP Live Watch listener for the active project
-  useEffect(() => {
-    if (!activeProject || !authState?.authenticated) return;
-    const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
-    const ws = new WebSocket(`${proto}//${window.location.host}/ws/events?project_id=${activeProject.id}`);
+  // Global WebSocket MCP Live Watch listener (auto-follows new projects, canvas edits, and simulations)
+  const activeDocIdRef = useRef<string | null>(null);
+  const syncStateRef = useRef(syncState);
+  activeDocIdRef.current = activeDocMeta?.id ?? null;
+  syncStateRef.current = syncState;
 
+  useEffect(() => {
+    if (!authState?.authenticated) return;
+    const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
+    const ws = new WebSocket(`${proto}//${window.location.host}/ws/events?project_id=*`);
+
+    let generation = 0;
     ws.onmessage = (ev) => {
       try {
         const msg = JSON.parse(String(ev.data)) as {
           event?: string;
+          projectId?: string;
+          schematicId?: string;
+          name?: string;
           documentId?: string;
+          jobId?: string;
+          status?: string;
           revision?: number;
           previousRevision?: number;
           source?: string;
           affectedIds?: string[];
           message?: string;
         };
-        if (msg.event === "document.updated" && msg.source === "mcp" && msg.documentId) {
+
+        if (msg.event === "project.created" && msg.source === "mcp" && msg.projectId) {
+          void apiClient.listProjects().then((prjs) => {
+            setProjects(prjs);
+            const created = prjs.find((p) => p.id === msg.projectId);
+            if (created && syncStateRef.current === "saved") {
+              followProject.current = created.id;
+              setActiveProject(created);
+            }
+          });
+          appendLog(`MCP Live Watch: 创建项目 "${msg.name ?? msg.projectId}"`);
+          return;
+        }
+
+        const restored = msg.event === "document.restored" && msg.documentId === activeDocIdRef.current;
+        if (msg.documentId && (restored || (msg.event === "document.updated" && msg.source === "mcp"))) {
           const item: McpLiveEvent = {
             id: `${Date.now()}-${Math.random()}`,
             time: new Date().toLocaleTimeString(),
@@ -407,23 +465,75 @@ export function Workbench() {
             message: msg.message ?? "MCP update",
             affectedCount: msg.affectedIds?.length ?? 0,
           };
-          setMcpEvents((prev) => [item, ...prev].slice(0, 50));
-          appendLog(`MCP Live Watch: ${item.message} (r${item.previousRevision} → r${item.revision}).`);
+          if (!restored) {
+            setMcpEvents((prev) => [item, ...prev].slice(0, 50));
+            appendLog(`MCP Live Watch: ${item.message} (r${item.previousRevision} → r${item.revision}).`);
 
-          if (activeDocMeta?.id === msg.documentId && syncState !== "dirty") {
+          }
+          const request = ++generation;
+          if (syncStateRef.current === "saved") {
             void apiClient.getDocument(msg.documentId).then((fresh) => {
+              if (request !== generation || syncStateRef.current !== "saved" || fresh.revision < item.revision) return;
+              if (restored && fresh.id !== activeDocIdRef.current) return;
+              const project = projectsRef.current.find(p => p.id === fresh.projectId);
+              if (project) {
+                setActiveProject(prev => prev?.id === project.id ? prev : project);
+              }
               setActiveDocMeta(fresh);
+              setDocuments((prev) =>
+                prev.some((d) => d.id === fresh.id)
+                  ? prev.map((d) => (d.id === fresh.id ? fresh : d))
+                  : [fresh, ...prev],
+              );
               if (fresh.kind === "schematic") {
                 const sch = fresh.content as SchematicDocument;
+                setDirectivesText(sch.sheets[0].directives.map(d => d.text).join("\n"));
                 historyRef.current.reset(sch);
                 setSchematic(sch);
               }
+              setSyncState("saved");
               if (msg.affectedIds && msg.affectedIds.length > 0) {
                 setHighlightedIds(new Set(msg.affectedIds));
                 window.setTimeout(() => setHighlightedIds(new Set()), 2500);
               }
-            });
+            }).catch(err => appendLog(String(err)));
           }
+          return;
+        }
+
+        if (
+          msg.event === "simulation.finished" &&
+          msg.source === "mcp" &&
+          msg.jobId &&
+          msg.status === "succeeded"
+        ) {
+          void (async () => {
+            try {
+              const [job, arts] = await Promise.all([
+                apiClient.getSimulation(msg.jobId!),
+                apiClient.getSimulationArtifacts(msg.jobId!),
+              ]);
+              setSimJob(job);
+              setSimArtifacts(arts);
+              const cols = job.waveformMetadata?.columns.map((c) => c.name) ?? [];
+              const initialChans = cols.filter((c) => c.startsWith("V(")).slice(0, 2);
+              setSelectedChannels(initialChans);
+              setWaveZoom({});
+              setBottomTab("waveform");
+              setBottomCollapsed(false);
+              const w = await apiClient.getSimulationWaves(job.id, initialChans);
+              setWaves(w);
+              if (initialChans[0] && job.waveformMetadata?.analysisType !== "op") {
+                const m = await apiClient.measureSimulation(job.id, initialChans[0]);
+                setMeasurement(m);
+              } else {
+                setMeasurement(null);
+              }
+              appendLog(`MCP Live Watch: 仿真完成 (${job.id})，已自动更新波形。`);
+            } catch {
+              // ignore fetch race
+            }
+          })();
         }
       } catch {
         // Ignore non-JSON heartbeat frames
@@ -431,34 +541,7 @@ export function Workbench() {
     };
 
     return () => ws.close();
-  }, [activeProject, authState?.authenticated, activeDocMeta?.id, syncState, appendLog]);
-
-  // Dual-screen BroadcastChannel waveform sync
-  useEffect(() => {
-    if (typeof BroadcastChannel === "undefined") return;
-    const bc = new BroadcastChannel(WAVEFORM_CHANNEL_NAME);
-    bc.postMessage({
-      type: "sync",
-      job: simJob,
-      waves,
-      selectedChannels,
-      measurement,
-      pinnedTraces,
-    } satisfies WaveformSyncMessage);
-    bc.onmessage = (ev: MessageEvent<WaveformSyncMessage>) => {
-      if (ev.data.type === "request_sync") {
-        bc.postMessage({
-          type: "sync",
-          job: simJob,
-          waves,
-          selectedChannels,
-          measurement,
-          pinnedTraces,
-        } satisfies WaveformSyncMessage);
-      }
-    };
-    return () => bc.close();
-  }, [simJob, waves, selectedChannels, measurement, pinnedTraces]);
+  }, [authState?.authenticated, appendLog]);
 
   // Three-layer persistence: Layer 1 (IndexedDB instant) + Layer 2 (2.5s debounced autosave)
   const persistContent = useCallback(
@@ -629,6 +712,11 @@ export function Workbench() {
   const handleRunSimulation = useCallback(
     async (overrideConfig?: SimulationConfigDocument) => {
       if (!activeDocMeta || !schematic) return;
+      if (schematic.sheets[0].components.some(c => !c.excludeFromSim && gateOf(c.symbol))) {
+        setBottomTab("digital");
+        setBottomCollapsed(false);
+        return;
+      }
       setSimRunning(true);
       try {
         // Ensure latest canvas edits are flushed to server before running ngspice
@@ -710,6 +798,49 @@ export function Workbench() {
   );
 
   // Bidirectional Cross-Probing: toggle V(net) or I(ref) directly from schematic clicks
+  const [probeInfo, setProbeInfo] = useState("");
+  useEffect(() => setProbeInfo(""), [simJob, schematic]);
+
+  const locateChannel = (channel: string) => {
+    if (!schematic || simJob?.documentId !== activeDocMeta?.id) return;
+    const sheet = schematic.sheets[0];
+    const ids = new Set<string>();
+    let target: Point | undefined;
+    let info = channel;
+    if (channel.startsWith("I(")) {
+      for (const comp of sheet.components) {
+        const branch = branchProbe(schematic, comp);
+        if (branch?.channel !== channel) continue;
+        ids.add(comp.id);
+        target = comp.at;
+        info += ` [A] · ${branch.direction}`;
+      }
+    } else {
+      const matches = (name: string | null) =>
+        name && `V(${name.replace(/[^a-zA-Z0-9_$]/g, "_").toUpperCase()})` === channel;
+      for (const wire of sheet.wires) {
+        if (!matches(resolveWireNetName(schematic, wire.id))) continue;
+        ids.add(wire.id);
+        target ??= wire.points[0];
+      }
+      for (const label of sheet.labels) {
+        if (!matches(label.name)) continue;
+        ids.add(label.id);
+        target ??= label.at;
+      }
+    }
+    setSelectedIds(ids);
+    const camera = rendererRef.current?.camera;
+    const rect = containerRef.current?.getBoundingClientRect();
+    if (camera && rect && target) {
+      camera.offsetX = rect.width / 2 - target.x * camera.scale;
+      camera.offsetY = rect.height / 2 - target.y * camera.scale;
+      rendererRef.current?.invalidateStatic();
+      rendererRef.current?.invalidateOverlay();
+    }
+    setProbeInfo(target ? info : locale === "zh" ? "未找到对应元件或网络" : "No matching component or net");
+  };
+
   const toggleWaveformChannel = useCallback(
     (channel: string) => {
       if (!simJob || simJob.status !== "succeeded") return;
@@ -730,6 +861,38 @@ export function Workbench() {
     },
     [simJob, fetchWavesAndMeasure, appendLog],
   );
+
+  const [waveChannel] = useState(() => WAVEFORM_CHANNEL_NAME + crypto.getRandomValues(new Uint32Array(4)).join("-"));
+  // Dual-screen BroadcastChannel waveform sync
+  useEffect(() => {
+    if (typeof BroadcastChannel === "undefined") return;
+    const bc = new BroadcastChannel(waveChannel);
+    bc.postMessage({
+      type: "sync",
+      job: simJob,
+      waves,
+      selectedChannels,
+      measurement,
+      pinnedTraces,
+    } satisfies WaveformSyncMessage);
+    bc.onmessage = (ev: MessageEvent<WaveformSyncMessage>) => {
+      if (ev.data.type === "toggle_channel" && ev.data.channel) {
+        locateChannel(ev.data.channel);
+        toggleWaveformChannel(ev.data.channel);
+      }
+      if (ev.data.type === "request_sync") {
+        bc.postMessage({
+          type: "sync",
+          job: simJob,
+          waves,
+          selectedChannels,
+          measurement,
+          pinnedTraces,
+        } satisfies WaveformSyncMessage);
+      }
+    };
+    return () => bc.close();
+  }, [simJob, waves, selectedChannels, measurement, pinnedTraces]);
 
   // Keyboard shortcuts
   useEffect(() => {
@@ -886,8 +1049,14 @@ export function Workbench() {
 
   const connectivity = useMemo(() => {
     if (!schematic) return null;
-    return resolveConnectivity(schematic);
+    return resolveSheet(schematic);
   }, [schematic]);
+
+  const board = useMemo(() => schematic && connectivity && pcbSource(schematic, connectivity), [schematic, connectivity]);
+  const digital = useMemo(() => schematic && connectivity && simulateDigital(schematic, connectivity), [schematic, connectivity]);
+
+  const checks = useMemo(() => schematic && connectivity
+    ? checkElectrical(schematic, connectivity) : [], [schematic, connectivity]);
 
   const selectedComp = useMemo(() => {
     if (!schematic || selectedIds.size !== 1) return null;
@@ -929,6 +1098,8 @@ export function Workbench() {
   };
 
   const handleImportExample = async (exampleId: string) => {
+    if (importing) return;
+    setImporting(true);
     let targetProject = activeProject;
     try {
       if (!targetProject) {
@@ -936,8 +1107,18 @@ export function Workbench() {
         setProjects((prev) => [targetProject!, ...prev]);
         setActiveProject(targetProject);
       }
+      if (exampleId === "digital-xor") {
+        const doc = digitalExample();
+        const created = await apiClient.createDocument(targetProject.id, doc.name, "schematic", doc);
+        setDocuments(prev => [created, ...prev.filter(d => d.id !== created.id)]);
+        setActiveDocMeta(created);
+        setBottomTab("digital");
+        setBottomCollapsed(false);
+        return;
+      }
       const imported = await apiClient.importExample(targetProject.id, exampleId);
-      setDocuments((prev) => [imported.schematic, ...imported.simulationConfigs, ...prev]);
+      const added = [imported.schematic, ...imported.simulationConfigs];
+      setDocuments(prev => [...added, ...prev.filter(d => !added.some(item => item.id === d.id))]);
       setActiveDocMeta(imported.schematic);
 
       // Sync UI analysis controls to the example's first simulation config
@@ -956,6 +1137,8 @@ export function Workbench() {
       appendLog(`Imported example "${imported.schematic.name}". Click Run Simulation [F5]!`);
     } catch (err) {
       appendLog(`Import example failed: ${String(err)}`);
+    } finally {
+      setImporting(false);
     }
   };
 
@@ -966,7 +1149,8 @@ export function Workbench() {
 
     if (tool === "place" && placingSymbol) {
       const ref = nextRefForPrefix(schematic, placingSymbol.referencePrefix);
-      const defaultVal = placingSymbol.simDefaults?.defaultParams?.["value"];
+      const gate = gateOf(placingSymbol.id);
+      const defaultVal = gate ? (gate === "IN" ? "0" : gate) : placingSymbol.simDefaults?.defaultParams?.["value"];
       executeCommand({
         op: "place_component",
         sheetId,
@@ -1045,7 +1229,25 @@ export function Workbench() {
       return;
     }
 
+    const probing = tool === "probe" || (tool === "select" && !additive && simJob?.status === "succeeded");
+    const pinOwner = probing ? hitPin(schematic, worldPt, 7 / (rendererRef.current?.camera.scale ?? 12)) : undefined;
     const hit = hitTestSchematic(schematic, worldPt);
+    const owner = pinOwner ?? (tool === "probe" && hit?.kind === "component"
+      ? schematic.sheets[0].components.find(c => c.id === hit.id) : undefined);
+    if (owner) {
+      setSelectedIds(new Set([owner.id]));
+      const branch = branchProbe(schematic, owner);
+      const column = simJob?.waveformMetadata?.columns.find(c => c.name === branch?.channel && c.unit === "A");
+      if (!branch || !column || simJob?.status !== "succeeded" || simJob.documentId !== activeDocMeta?.id) {
+        setProbeInfo(owner.ref + (locale === "zh" ? " · 支路电流不可用" : " · Branch current unavailable"));
+        return;
+      }
+      setProbeInfo(`${column.name} [A] · ${branch.direction}`);
+      setBottomTab("waveform");
+      if (!selectedChannels.includes(column.name)) toggleWaveformChannel(column.name);
+      return;
+    }
+    setProbeInfo("");
     if (!hit) {
       if (!additive) setSelectedIds(new Set());
       return;
@@ -1056,8 +1258,7 @@ export function Workbench() {
         toggleWaveformChannel(`V(${hit.netName})`);
       } else if (hit.kind === "label") {
         toggleWaveformChannel(`V(${hit.name})`);
-      } else if (hit.kind === "component") {
-        toggleWaveformChannel(`I(${hit.ref})`);
+
       }
       return;
     }
@@ -1088,6 +1289,7 @@ export function Workbench() {
   const filteredLib = useMemo(() => {
     const q = libQuery.trim().toLowerCase();
     return libraryItems.filter((i) => {
+      if (i.kind !== "symbol") return false;
       if (libCategory !== "all" && i.category !== libCategory) return false;
       if (!q) return true;
       const zhName = localizeSymbolName(i.id, i.name, "zh").toLowerCase();
@@ -1267,7 +1469,7 @@ export function Workbench() {
       { id: "toggle-style", title: `ANSI / IEC (${symbolStyle.toUpperCase()})`, category: "View", run: () => setSymbolStyle((s) => (s === "ansi" ? "iec" : "ansi")) },
       { id: "import-kicad", title: t.importKicad, category: "Library", run: () => void handleImportFile("kicad_sym") },
       { id: "import-spice", title: t.importSpice, category: "Library", run: () => void handleImportFile("spice_model") },
-      { id: "popout-wave", title: t.popOut, category: "View", run: () => window.open("?popout=waveform", "arceda_waveform", "width=1100,height=640") },
+      { id: "popout-wave", title: t.popOut, category: "View", run: () => window.open(`?popout=waveform&channel=${waveChannel}`, waveChannel, "width=1100,height=640") },
       ...examples.map((ex) => {
         const loc = localizeExample(ex, locale);
         return {
@@ -1462,6 +1664,9 @@ export function Workbench() {
           >
             {t.save}
           </button>
+          {board && activeDocMeta && !importing && hydratedId === activeDocMeta.id ? (
+            <Pcb key={JSON.stringify([activeDocMeta.id, board.signature])} source={board} id={activeDocMeta.id} zh={locale === "zh"} />
+          ) : <button disabled title={locale === "zh" ? "需要单页原理图、有效引脚及无电源短路" : "Requires one sheet, valid pins and no power shorts"}>PCB</button>}
 
           <button
             type="button"
@@ -1867,6 +2072,9 @@ export function Workbench() {
                   {t.classicExamples}
                 </div>
                 <ul className="space-y-1.5">
+                  <li><button disabled={!workspaceReady} data-example-id="digital-xor" className="eda-surface-card w-full rounded-lg border border-slate-800 p-2 text-left text-emerald-400" onClick={() => void handleImportExample("digital-xor")}>
+                    {locale === "zh" ? "数字仿真 · 异或门" : "Digital simulation · XOR"}
+                  </button></li>
                   {examples.map((ex) => {
                     const loc = localizeExample(ex, locale);
                     return (
@@ -2274,6 +2482,8 @@ export function Workbench() {
           <canvas ref={staticCanvasRef} className="absolute inset-0" />
           <canvas ref={overlayCanvasRef} className="pointer-events-none absolute inset-0" />
 
+          {probeInfo && <output data-testid="probe-info" className="pointer-events-none absolute bottom-3 left-3 rounded bg-slate-900 px-2 py-1 text-xs text-white">{probeInfo}</output>}
+
           {/* Empty-State Quick Onboarding Card */}
           {!activeDocMeta && (
             <div className="pointer-events-none absolute inset-0 flex items-center justify-center p-6">
@@ -2356,6 +2566,14 @@ export function Workbench() {
                   )}
                 </span>
               </div>
+              <ModelBinding key={selectedComp.id + JSON.stringify(selectedComp.simOverride)}
+                items={libraryItems} pins={schematic.libSymbols[selectedComp.symbol]?.pins ?? []}
+                zh={locale === "zh"} initial={selectedComp.simOverride}
+                save={binding => executeCommand({
+                  op: "update_component_sim", sheetId: schematic.sheets[0].id,
+                  componentId: selectedComp.id,
+                  simOverride: binding ? {...selectedComp.simOverride, ...binding} : null,
+                })} />
               <div className="grid grid-cols-4 gap-1 text-[10px]">
                 <button
                   type="button"
@@ -2727,6 +2945,8 @@ export function Workbench() {
             {(
               [
                 ["waveform", t.tabWaveform],
+                ["digital", locale === "zh" ? "数字仿真" : "Digital"],
+                ["erc", `ERC · ${locale === "zh" ? "电气检查" : "Electrical check"} (${checks.length})`],
                 ["validation", t.tabValidation],
                 ["log", t.tabLog],
                 ["mcp", t.tabMcp(mcpEvents.length)],
@@ -2765,12 +2985,37 @@ export function Workbench() {
 
         {!bottomCollapsed && (
           <div className="min-h-0 flex-1 overflow-hidden">
+          {bottomTab === "digital" && (
+            <div data-testid="digital" className="h-full overflow-auto p-3 text-xs">
+              {schematic && <div className="mb-3 flex flex-wrap items-center gap-2">
+                {locale === "zh" ? "放置元件" : "Place"}
+                {gates.map(g => <button key={g} className="rounded border border-slate-700 px-2 py-1" onClick={() => {
+                  setPlacingSymbol(digitalSymbol(g));
+                  setPlacingRotation(0);
+                  setTool("place");
+                }}>{g}</button>)}
+              </div>}
+              {!digital && (locale === "zh" ? "打开异或门示例或在空白图中放置数字元件" : "Open Digital XOR or place digital parts on a blank sheet")}
+              {digital && schematic && <div className="flex flex-wrap gap-3">
+                {schematic.sheets[0].components.filter(c => !c.excludeFromSim).map(c => {
+                  const level = digital.values.get(c.id) ?? "X";
+                  return gateOf(c.symbol) === "IN" ?
+                    <button key={c.id} className="rounded bg-sky-700 px-3 py-1 text-white" onClick={() => executeCommand({
+                      op: "update_component_properties", sheetId: schematic.sheets[0].id, componentId: c.id,
+                      properties: { value: level === "1" ? "0" : "1" },
+                    })}>{c.ref} · {level}</button> :
+                    <output key={c.id} className="p-1 font-mono text-emerald-400">{c.ref} {gateOf(c.symbol)} = {level}</output>;
+                })}
+              </div>}
+              {digital && [...digital.errors].map(error => <div className="mt-2 text-amber-400" key={error}>{error}</div>)}
+            </div>
+          )}
           {bottomTab === "waveform" && (
             <WaveformViewer
               job={simJob}
               waves={waves}
               selectedChannels={selectedChannels}
-              onToggleChannel={toggleWaveformChannel}
+              onToggleChannel={(name) => { locateChannel(name); toggleWaveformChannel(name); }}
               measurement={measurement}
               onMeasureChannel={(ch) => {
                 if (simJob) {
@@ -2791,12 +3036,42 @@ export function Workbench() {
                 }
               }}
               onPopOut={() =>
-                window.open("?popout=waveform", "arceda_waveform", "width=1100,height=640")
+                window.open(`?popout=waveform&channel=${waveChannel}`, waveChannel, "width=1100,height=640")
               }
               locale={locale}
             />
           )}
 
+          {bottomTab === "erc" && (
+            <div className="h-full overflow-y-auto p-3" data-testid="erc-report">
+              {!schematic ? (locale === "zh" ? "请打开原理图" : "Open a schematic") :
+                !checks.length ? t.noIssues : checks.map((item, i) => (
+                <button key={i} type="button" className="block w-full rounded p-2 text-left text-amber-400 hover:bg-slate-800"
+                  onClick={() => {
+                    setTool("select");
+                    setPlacingSymbol(null);
+                    setWireStart(null);
+                    setSelectedIds(new Set([item.id]));
+                    const renderer = rendererRef.current;
+                    const rect = containerRef.current?.getBoundingClientRect();
+                    if (renderer && rect) {
+                      const camera = renderer.camera;
+                      camera.offsetX = rect.width / 2 - item.at.x * camera.scale;
+                      camera.offsetY = rect.height / 2 - item.at.y * camera.scale;
+                      renderer.invalidateStatic();
+                      renderer.invalidateOverlay();
+                    }
+                  }}>
+                  ⚠ {locale === "zh" ? ({
+                    missing_ground: "缺少参考地",
+                    unconnected_pin: "引脚未连接",
+                    power_short: "电源网络短接",
+                    output_conflict: "可能存在输出冲突",
+                  })[item.code] : item.code.replaceAll("_", " ")} · {item.detail} → {item.ref}.{item.pin}
+                </button>
+              ))}
+            </div>
+          )}
           {bottomTab === "validation" && (
             <div className="grid h-full grid-cols-2 gap-2 overflow-hidden p-2">
               <div className="overflow-y-auto rounded border border-slate-800 bg-slate-950 p-2 font-mono text-[11px]">
@@ -2860,6 +3135,7 @@ export function Workbench() {
                       </div>
                       <button
                         type="button"
+                        disabled={syncState !== "saved" || activeDocMeta?.id !== ev.documentId || activeDocMeta.revision !== ev.revision}
                         onClick={() => void handleRollbackMcp(ev.documentId, ev.previousRevision)}
                         className="rounded border border-rose-500/60 bg-rose-500/20 px-2 py-0.5 text-rose-200 hover:bg-rose-500/30"
                       >

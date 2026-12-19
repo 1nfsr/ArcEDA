@@ -381,6 +381,7 @@ export function WaveformViewer({
                 key={col.name}
                 type="button"
                 onClick={() => onToggleChannel(col.name)}
+                aria-pressed={active}
                 onDoubleClick={() => onMeasureChannel(col.name)}
                 title={t.chipTip}
                 className={`rounded border px-2 py-0.5 font-mono text-[11px] ${

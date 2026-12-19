@@ -34,10 +34,19 @@ class McpJsonRpcDispatcher:
                 summary[k] = f"<dict:{len(v)}>"
         return summary
 
-    def handle_request(self, payload: dict[str, Any], ctx: RequestContext) -> dict[str, Any]:
+    def handle_request(
+        self, payload: dict[str, Any], ctx: RequestContext
+    ) -> dict[str, Any] | None:
         req_id = payload.get("id")
         method = str(payload.get("method", ""))
         params = payload.get("params") or {}
+
+        # JSON-RPC 2.0 notifications (e.g. notifications/initialized) expect no response body
+        if method.startswith("notifications/") or ("id" not in payload and method != "initialize"):
+            return None
+
+        if method == "ping":
+            return {"jsonrpc": "2.0", "id": req_id, "result": {}}
 
         mcp_ctx = RequestContext(
             actor_id=ctx.actor_id,
@@ -62,7 +71,7 @@ class McpJsonRpcDispatcher:
                 {
                     "name": spec.name,
                     "description": spec.description,
-                    "inputSchema": {"type": "object"},
+                    "inputSchema": spec.input_schema,
                     "annotations": {"scope": spec.scope},
                 }
                 for spec in sorted(
@@ -208,5 +217,6 @@ def run_stdio_server() -> None:
             continue
         req = json.loads(stripped)
         resp = dispatcher.handle_request(req, local_ctx)
-        sys.stdout.write(json.dumps(resp) + "\n")
-        sys.stdout.flush()
+        if resp is not None:
+            sys.stdout.write(json.dumps(resp) + "\n")
+            sys.stdout.flush()

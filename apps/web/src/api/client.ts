@@ -5,6 +5,16 @@ import type {
   SymbolDefinition,
 } from "@arceda/schema";
 
+import type { Layout } from "@arceda/core";
+export interface BoardContent extends Layout {
+  kind: "pcb";
+  schemaVersion: 1;
+  schematicId: string;
+  signature: string;
+  width: number;
+  height: number;
+}
+
 export interface ProjectDto {
   id: string;
   name: string;
@@ -19,7 +29,7 @@ export interface DocumentDto {
   projectId: string;
   kind: string;
   name: string;
-  content: SchematicDocument | SimulationConfigDocument;
+  content: SchematicDocument | SimulationConfigDocument | BoardContent;
   schemaVersion: number;
   revision: number;
   ownerId: string;
@@ -213,7 +223,7 @@ export const apiClient = {
     projectId: string,
     name: string,
     kind = "schematic",
-    content?: SchematicDocument | SimulationConfigDocument,
+    content?: DocumentDto["content"],
   ) =>
     requestJson<DocumentDto>(`/api/v1/projects/${projectId}/documents`, {
       method: "POST",
@@ -225,7 +235,7 @@ export const apiClient = {
   saveDocument: (
     documentId: string,
     baseRevision: number,
-    content: SchematicDocument,
+    content: SchematicDocument | BoardContent,
     kind: "autosave" | "checkpoint",
     message = "",
   ) =>
@@ -249,21 +259,20 @@ export const apiClient = {
     baseRevision: number,
     message = "Rollback via Live Watch",
   ) =>
-    requestJson<DocumentDto>(`/api/v1/documents/${documentId}/revisions/${targetRevision}/restore`, {
-      method: "POST",
-      body: JSON.stringify({ baseRevision, message }),
-    }),
+    requestJson<DocumentDto>(
+      `/api/v1/documents/${documentId}/revisions/${targetRevision}/restore`,
+      {
+        method: "POST",
+        body: JSON.stringify({ baseRevision, message }),
+      },
+    ),
   getPreviewUrl: (
     documentId: string,
     format: "svg" | "png",
     theme: "light" | "dark",
     style: "ansi" | "iec",
   ) => `/api/v1/documents/${documentId}/preview?format=${format}&theme=${theme}&style=${style}`,
-  importLibrary: (
-    format: "kicad_sym" | "spice_model",
-    libraryName: string,
-    content: string,
-  ) =>
+  importLibrary: (format: "kicad_sym" | "spice_model", libraryName: string, content: string) =>
     requestJson<{ importedCount: number; items: Array<{ id: string; name: string }> }>(
       "/api/v1/libraries/import",
       {
@@ -285,17 +294,12 @@ export const apiClient = {
       method: "POST",
       body: JSON.stringify({ simConfig: simConfig ?? null }),
     }),
-  createSimulation: (
-    documentId: string,
-    config: SimulationConfigDocument,
-    configDocId?: string,
-  ) =>
+  createSimulation: (documentId: string, config: SimulationConfigDocument, configDocId?: string) =>
     requestJson<SimulationJobDto>("/api/v1/simulations", {
       method: "POST",
       body: JSON.stringify({ documentId, config, configDocId: configDocId ?? null }),
     }),
-  getSimulation: (jobId: string) =>
-    requestJson<SimulationJobDto>(`/api/v1/simulations/${jobId}`),
+  getSimulation: (jobId: string) => requestJson<SimulationJobDto>(`/api/v1/simulations/${jobId}`),
   getSimulationArtifacts: (jobId: string) =>
     requestJson<SimulationArtifactsDto>(`/api/v1/simulations/${jobId}/artifacts`),
   getSimulationWaves: (

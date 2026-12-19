@@ -53,3 +53,24 @@ test("late project list cannot replace an imported XOR document", async ({ page,
   await panel.getByText("D1 · 0").click();
   await expect(panel).toContainText("Q1 OUT = 1");
 });
+
+test("DFF samples on rising edges, holds and resets its trace", async ({ page }) => {
+  await page.goto("/");
+  await page.locator('[data-example-id="digital-dff"]').click();
+  const panel = page.getByTestId("digital");
+  const step = page.getByTestId("digital-step");
+  await expect(panel).toContainText("Q1 OUT = 0");
+  await panel.getByText("D1 · 0").click();
+  await expect(panel).toContainText("Q1 OUT = 0");
+  await step.click();
+  await expect(panel).toContainText("Q1 OUT = 1");
+  await panel.getByText("D1 · 1").click();
+  await step.click();
+  await expect(panel).toContainText("Q1 OUT = 1");
+  await step.click();
+  await expect(panel).toContainText("Q1 OUT = 0");
+  await expect(page.getByTestId("digital-wave").locator("path")).toHaveCount(16);
+  await page.getByTestId("digital-reset").click();
+  await expect(panel).toContainText("t = 0 ns");
+  await expect(page.getByTestId("digital-wave").locator("path")).toHaveCount(4);
+});

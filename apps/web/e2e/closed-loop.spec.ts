@@ -152,6 +152,15 @@ test("MCP live watch and rollback in independent clients", async ({ page, browse
   const origin = "http://127.0.0.1:5175";
   const peer = await browser.newPage();
   const clients = [page, peer];
+  await peer.addInitScript(() => {
+    window.WebSocket = class extends WebSocket {
+      constructor(url: string | URL, protocols?: string | string[]) {
+        super(url, protocols);
+        if (String(url).includes("/ws/events"))
+          window.addEventListener("disconnect-live", () => this.close(), { once: true });
+      }
+    };
+  });
   await Promise.all(
     clients.map(async (p) => {
       const ready = p.waitForEvent("websocket", (ws) => ws.url().includes("/ws/events"));
@@ -160,6 +169,10 @@ test("MCP live watch and rollback in independent clients", async ({ page, browse
       await expect(p.getByText(/MCP 实时活动流/)).toBeVisible();
     }),
   );
+  const reconnected = peer.waitForEvent("websocket", ws => ws.url().includes("/ws/events"))
+    .then(ws => ws.waitForEvent("framereceived", frame => String(frame.payload).includes("connected")));
+  await peer.evaluate(() => window.dispatchEvent(new Event("disconnect-live")));
+  await reconnected;
   async function call(name: string, args: object) {
     const res = await request.post("http://127.0.0.1:8002/mcp", {
       data: { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } },

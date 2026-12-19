@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Literal
+
+from pydantic import BaseModel, Field, FiniteFloat, PositiveInt, StrictInt
+from pydantic import ValidationError as PayloadError
 
 from ..domain.commands import apply_command, canonicalize_document
 from ..domain.errors import NotFoundError, ValidationError
@@ -18,6 +21,31 @@ from ..domain.ports import (
 from ..plugins.host import LoadedPlugin, PluginHost
 
 SUPPORTED_SCHEMA_VERSION = 1
+
+
+class BoardPoint(BaseModel):
+    x: FiniteFloat
+    y: FiniteFloat
+
+
+class Position(BoardPoint):
+    footprint: Literal["R0603", "R0805", "C0603", "C0805", "R-DIN0207", "C-Disc5"] | None = None
+
+
+class Via(BoardPoint):
+    group: StrictInt = Field(ge=0)
+
+
+class Board(BaseModel):
+    kind: Literal["pcb"]
+    schemaVersion: Literal[1]
+    schematicId: str
+    signature: str = Field(min_length=1)
+    width: PositiveInt
+    height: PositiveInt
+    positions: list[Position] = Field(min_length=1)
+    traces: list[list[StrictInt | Literal["F.Cu", "B.Cu"]]]
+    vias: list[Via] = Field(default_factory=list)
 
 
 def _validate_document_payload(kind: str, content: dict[str, Any], schema_version: int) -> None:
@@ -102,6 +130,28 @@ class DocumentService:
         self._autosave_window_sec = autosave_window_sec
         self._autosave_max_count = autosave_max_count
 
+    def _validate_board(
+        self, payload: dict[str, Any], project_id: str, ctx: RequestContext
+    ) -> None:
+        try:
+            board = Board.model_validate(payload, strict=True)
+        except PayloadError as exc:
+            raise ValidationError("Invalid PCB document.") from exc
+        source = self.get_document(board.schematicId, ctx)
+        if source.kind != "schematic" or source.project_id != project_id:
+            raise ValidationError("PCB requires a schematic in this project.")
+        if any(
+            not (0 <= p.x <= board.width and 0 <= p.y <= board.height)
+            for p in [*board.positions, *board.vias]
+        ) or any(
+            len(t) not in (2, 3)
+            or any(not isinstance(i, int) or i < 0 for i in t[:2])
+            or t[0] == t[1]
+            or (len(t) == 3 and isinstance(t[2], int))
+            for t in board.traces
+        ):
+            raise ValidationError("Invalid PCB geometry.")
+
     def create_document(
         self,
         project_id: str,
@@ -143,6 +193,8 @@ class DocumentService:
         else:
             payload = content
 
+        if kind == "pcb":
+            self._validate_board(payload, project_id, ctx)
         schema_version = int(payload.get("schemaVersion", 1))
         _validate_document_payload(kind, payload, schema_version)
         if kind == "schematic":
@@ -191,6 +243,10 @@ class DocumentService:
         name: str | None = None,
     ) -> DocumentRecord:
         existing = self.get_document(document_id, ctx)
+        if existing.kind == "pcb":
+            self._validate_board(content, existing.project_id, ctx)
+            if content["schematicId"] != existing.content.get("schematicId"):
+                raise ValidationError("Cannot reassign PCB.")
         schema_version = int(content.get("schemaVersion", existing.schema_version))
         _validate_document_payload(existing.kind, content, schema_version)
         normalized = canonicalize_document(content) if existing.kind == "schematic" else content

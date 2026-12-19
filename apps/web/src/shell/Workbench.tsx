@@ -1,7 +1,8 @@
+import {runMixed,MixedWave,type MixedResult} from "./Mixed.js";
 import { ModelBinding } from "./ModelBinding.js";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Pcb } from "./Pcb.js";
-import { pcbSource, digitalExample, digitalSymbol, gates, gateOf, simulateDigital, checkElectrical, resolveSheet } from "@arceda/core";
+import { type DigitalFrame, pcbSource, digitalExample, digitalSymbol, gates, gateOf, simulateDigital, checkElectrical, resolveSheet } from "@arceda/core";
 import type {
   AnalysisConfig,
   DocumentCommand,
@@ -87,7 +88,7 @@ import { RevisionHistoryModal } from "./RevisionHistoryModal.js";
 
 type EditorTool = "select" | "drag" | "wire" | "place" | "label" | "probe";
 type LeftTab = "project" | "library";
-type BottomTab = "digital" | "erc" | "waveform" | "validation" | "log" | "mcp";
+type BottomTab = "mixed" | "digital" | "erc" | "waveform" | "validation" | "log" | "mcp";
 
 interface McpLiveEvent {
   id: string;
@@ -421,126 +422,138 @@ export function Workbench() {
   useEffect(() => {
     if (!authState?.authenticated) return;
     const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
-    const ws = new WebSocket(`${proto}//${window.location.host}/ws/events?project_id=*`);
-
+    let ws: WebSocket;
+    let retry: number | undefined;
     let generation = 0;
-    ws.onmessage = (ev) => {
-      try {
-        const msg = JSON.parse(String(ev.data)) as {
-          event?: string;
-          projectId?: string;
-          schematicId?: string;
-          name?: string;
-          documentId?: string;
-          jobId?: string;
-          status?: string;
-          revision?: number;
-          previousRevision?: number;
-          source?: string;
-          affectedIds?: string[];
-          message?: string;
-        };
+    function connect() {
+      ws = new WebSocket(`${proto}//${window.location.host}/ws/events?project_id=*`);
 
-        if (msg.event === "project.created" && msg.source === "mcp" && msg.projectId) {
-          void apiClient.listProjects().then((prjs) => {
-            setProjects(prjs);
-            const created = prjs.find((p) => p.id === msg.projectId);
-            if (created && syncStateRef.current === "saved") {
-              followProject.current = created.id;
-              setActiveProject(created);
-            }
-          });
-          appendLog(`MCP Live Watch: 创建项目 "${msg.name ?? msg.projectId}"`);
-          return;
-        }
-
-        const restored = msg.event === "document.restored" && msg.documentId === activeDocIdRef.current;
-        if (msg.documentId && (restored || (msg.event === "document.updated" && msg.source === "mcp"))) {
-          const item: McpLiveEvent = {
-            id: `${Date.now()}-${Math.random()}`,
-            time: new Date().toLocaleTimeString(),
-            documentId: msg.documentId,
-            revision: msg.revision ?? 0,
-            previousRevision: msg.previousRevision ?? 1,
-            message: msg.message ?? "MCP update",
-            affectedCount: msg.affectedIds?.length ?? 0,
+      ws.onclose = (event) => {
+        if (event.code !== 1008) retry = window.setTimeout(connect, 1500);
+      };
+      ws.onmessage = (ev) => {
+        try {
+          const msg = JSON.parse(String(ev.data)) as {
+            event?: string;
+            projectId?: string;
+            schematicId?: string;
+            name?: string;
+            documentId?: string;
+            jobId?: string;
+            status?: string;
+            revision?: number;
+            previousRevision?: number;
+            source?: string;
+            affectedIds?: string[];
+            message?: string;
           };
-          if (!restored) {
-            setMcpEvents((prev) => [item, ...prev].slice(0, 50));
-            appendLog(`MCP Live Watch: ${item.message} (r${item.previousRevision} → r${item.revision}).`);
 
+          if (msg.event === "project.created" && msg.source === "mcp" && msg.projectId) {
+            void apiClient.listProjects().then((prjs) => {
+              setProjects(prjs);
+              const created = prjs.find((p) => p.id === msg.projectId);
+              if (created && syncStateRef.current === "saved") {
+                followProject.current = created.id;
+                setActiveProject(created);
+              }
+            });
+            appendLog(`MCP Live Watch: 创建项目 "${msg.name ?? msg.projectId}"`);
+            return;
           }
-          const request = ++generation;
-          if (syncStateRef.current === "saved") {
-            void apiClient.getDocument(msg.documentId).then((fresh) => {
-              if (request !== generation || syncStateRef.current !== "saved" || fresh.revision < item.revision) return;
-              if (restored && fresh.id !== activeDocIdRef.current) return;
-              const project = projectsRef.current.find(p => p.id === fresh.projectId);
-              if (project) {
-                setActiveProject(prev => prev?.id === project.id ? prev : project);
-              }
-              setActiveDocMeta(fresh);
-              setDocuments((prev) =>
-                prev.some((d) => d.id === fresh.id)
-                  ? prev.map((d) => (d.id === fresh.id ? fresh : d))
-                  : [fresh, ...prev],
-              );
-              if (fresh.kind === "schematic") {
-                const sch = fresh.content as SchematicDocument;
-                setDirectivesText(sch.sheets[0].directives.map(d => d.text).join("\n"));
-                historyRef.current.reset(sch);
-                setSchematic(sch);
-              }
-              setSyncState("saved");
-              if (msg.affectedIds && msg.affectedIds.length > 0) {
-                setHighlightedIds(new Set(msg.affectedIds));
-                window.setTimeout(() => setHighlightedIds(new Set()), 2500);
-              }
-            }).catch(err => appendLog(String(err)));
-          }
-          return;
-        }
 
-        if (
-          msg.event === "simulation.finished" &&
-          msg.source === "mcp" &&
-          msg.jobId &&
-          msg.status === "succeeded"
-        ) {
-          void (async () => {
-            try {
-              const [job, arts] = await Promise.all([
-                apiClient.getSimulation(msg.jobId!),
-                apiClient.getSimulationArtifacts(msg.jobId!),
-              ]);
-              setSimJob(job);
-              setSimArtifacts(arts);
-              const cols = job.waveformMetadata?.columns.map((c) => c.name) ?? [];
-              const initialChans = cols.filter((c) => c.startsWith("V(")).slice(0, 2);
-              setSelectedChannels(initialChans);
-              setWaveZoom({});
-              setBottomTab("waveform");
-              setBottomCollapsed(false);
-              const w = await apiClient.getSimulationWaves(job.id, initialChans);
-              setWaves(w);
-              if (initialChans[0] && job.waveformMetadata?.analysisType !== "op") {
-                const m = await apiClient.measureSimulation(job.id, initialChans[0]);
-                setMeasurement(m);
-              } else {
-                setMeasurement(null);
-              }
-              appendLog(`MCP Live Watch: 仿真完成 (${job.id})，已自动更新波形。`);
-            } catch {
-              // ignore fetch race
+          const restored = msg.event === "document.restored" && msg.documentId === activeDocIdRef.current;
+          if (msg.documentId && (restored || (msg.event === "document.updated" && msg.source === "mcp"))) {
+            const item: McpLiveEvent = {
+              id: `${Date.now()}-${Math.random()}`,
+              time: new Date().toLocaleTimeString(),
+              documentId: msg.documentId,
+              revision: msg.revision ?? 0,
+              previousRevision: msg.previousRevision ?? 1,
+              message: msg.message ?? "MCP update",
+              affectedCount: msg.affectedIds?.length ?? 0,
+            };
+            if (!restored) {
+              setMcpEvents((prev) => [item, ...prev].slice(0, 50));
+              appendLog(`MCP Live Watch: ${item.message} (r${item.previousRevision} → r${item.revision}).`);
+
             }
-          })();
-        }
-      } catch {
-        // Ignore non-JSON heartbeat frames
-      }
-    };
+            const request = ++generation;
+            if (syncStateRef.current === "saved") {
+              void apiClient.getDocument(msg.documentId).then((fresh) => {
+                if (request !== generation || syncStateRef.current !== "saved" || fresh.revision < item.revision) return;
+                if (restored && fresh.id !== activeDocIdRef.current) return;
+                const project = projectsRef.current.find(p => p.id === fresh.projectId);
+                if (project) {
+                  setActiveProject(prev => prev?.id === project.id ? prev : project);
+                }
+                setActiveDocMeta(fresh);
+                setDocuments((prev) =>
+                  prev.some((d) => d.id === fresh.id)
+                    ? prev.map((d) => (d.id === fresh.id ? fresh : d))
+                    : [fresh, ...prev],
+                );
+                if (fresh.kind === "schematic") {
+                  const sch = fresh.content as SchematicDocument;
+                  setDirectivesText(sch.sheets[0].directives.map(d => d.text).join("\n"));
+                  historyRef.current.reset(sch);
+                  setSchematic(sch);
+                }
+                setSyncState("saved");
+                if (msg.affectedIds && msg.affectedIds.length > 0) {
+                  setHighlightedIds(new Set(msg.affectedIds));
+                  window.setTimeout(() => setHighlightedIds(new Set()), 2500);
+                }
+              }).catch(err => appendLog(String(err)));
+            }
+            return;
+          }
 
-    return () => ws.close();
+          if (
+            msg.event === "simulation.finished" &&
+            msg.source === "mcp" &&
+            msg.jobId &&
+            msg.status === "succeeded"
+          ) {
+            void (async () => {
+              try {
+                const [job, arts] = await Promise.all([
+                  apiClient.getSimulation(msg.jobId!),
+                  apiClient.getSimulationArtifacts(msg.jobId!),
+                ]);
+                setSimJob(job);
+                setSimArtifacts(arts);
+                const cols = job.waveformMetadata?.columns.map((c) => c.name) ?? [];
+                const initialChans = cols.filter((c) => c.startsWith("V(")).slice(0, 2);
+                setSelectedChannels(initialChans);
+                setWaveZoom({});
+                setBottomTab("waveform");
+                setBottomCollapsed(false);
+                const w = await apiClient.getSimulationWaves(job.id, initialChans);
+                setWaves(w);
+                if (initialChans[0] && job.waveformMetadata?.analysisType !== "op") {
+                  const m = await apiClient.measureSimulation(job.id, initialChans[0]);
+                  setMeasurement(m);
+                } else {
+                  setMeasurement(null);
+                }
+                appendLog(`MCP Live Watch: 仿真完成 (${job.id})，已自动更新波形。`);
+              } catch {
+                // ignore fetch race
+              }
+            })();
+          }
+        } catch {
+          // Ignore non-JSON heartbeat frames
+        }
+      };
+
+    }
+    connect();
+    return () => {
+      window.clearTimeout(retry);
+      ws.onclose = null;
+      ws.close();
+    };
   }, [authState?.authenticated, appendLog]);
 
   // Three-layer persistence: Layer 1 (IndexedDB instant) + Layer 2 (2.5s debounced autosave)
@@ -1053,7 +1066,15 @@ export function Workbench() {
   }, [schematic]);
 
   const board = useMemo(() => schematic && connectivity && pcbSource(schematic, connectivity), [schematic, connectivity]);
-  const digital = useMemo(() => schematic && connectivity && simulateDigital(schematic, connectivity), [schematic, connectivity]);
+  const timed = schematic?.sheets[0].components.some(c => !c.excludeFromSim && ["CLK","DFF"].includes(gateOf(c.symbol) ?? ""));
+  const topology = useMemo(() => timed && schematic && JSON.stringify([
+    activeDocMeta?.id, schematic.sheets[0].components.map(c => [c.id,c.symbol,c.excludeFromSim]),
+    connectivity?.nets.map(n => n.nodes)
+  ]), [timed, schematic, activeDocMeta?.id, connectivity]);
+  const [trace, setTrace] = useState<DigitalFrame[]>([]);
+  useEffect(() => setTrace([]), [topology]);
+  const digital = useMemo(() => schematic && connectivity && simulateDigital(schematic, connectivity, trace.at(-1), false), [schematic, connectivity, trace]);
+
 
   const checks = useMemo(() => schematic && connectivity
     ? checkElectrical(schematic, connectivity) : [], [schematic, connectivity]);
@@ -1097,6 +1118,7 @@ export function Workbench() {
     }
   };
 
+  const [mixed,setMixed]=useState<{project:string; value:MixedResult|string}>();
   const handleImportExample = async (exampleId: string) => {
     if (importing) return;
     setImporting(true);
@@ -1107,8 +1129,22 @@ export function Workbench() {
         setProjects((prev) => [targetProject!, ...prev]);
         setActiveProject(targetProject);
       }
-      if (exampleId === "digital-xor") {
-        const doc = digitalExample();
+      if (exampleId === "mixed") {
+        const project=targetProject.id;
+        setBottomTab("mixed");
+        setBottomCollapsed(false);
+        setMixed({project,value:"TRAN…"});
+        try {
+          const value=await runMixed(project,docs=>setDocuments(prev=>
+            prev.some(d=>d.projectId!==project)?prev:[...docs,...prev.filter(d=>!docs.some(n=>n.id===d.id))]));
+          setMixed({project,value});
+        } catch(error){
+          setMixed({project,value:String(error)});
+        }
+        return;
+      }
+      if (exampleId === "digital-xor" || exampleId === "digital-dff") {
+        const doc = digitalExample(exampleId === "digital-dff");
         const created = await apiClient.createDocument(targetProject.id, doc.name, "schematic", doc);
         setDocuments(prev => [created, ...prev.filter(d => d.id !== created.id)]);
         setActiveDocMeta(created);
@@ -1664,8 +1700,8 @@ export function Workbench() {
           >
             {t.save}
           </button>
-          {board && activeDocMeta && !importing && hydratedId === activeDocMeta.id ? (
-            <Pcb key={JSON.stringify([activeDocMeta.id, board.signature])} source={board} id={activeDocMeta.id} zh={locale === "zh"} />
+          {board && activeDocMeta && activeProject?.id === activeDocMeta.projectId && !importing && hydratedId === activeDocMeta.id ? (
+            <Pcb key={JSON.stringify([activeDocMeta.id, board.signature])} source={board} project={activeDocMeta.projectId} revision={activeDocMeta.revision} ready={syncState === "saved"} id={activeDocMeta.id} zh={locale === "zh"} />
           ) : <button disabled title={locale === "zh" ? "需要单页原理图、有效引脚及无电源短路" : "Requires one sheet, valid pins and no power shorts"}>PCB</button>}
 
           <button
@@ -2048,6 +2084,7 @@ export function Workbench() {
                         <li key={d.id}>
                           <button
                             type="button"
+                            data-schematic={d.id}
                             onClick={() => setActiveDocMeta(d)}
                             className={`flex w-full items-center justify-between rounded-md px-2 py-1 text-left transition ${
                               activeDocMeta?.id === d.id
@@ -2074,6 +2111,9 @@ export function Workbench() {
                 <ul className="space-y-1.5">
                   <li><button disabled={!workspaceReady} data-example-id="digital-xor" className="eda-surface-card w-full rounded-lg border border-slate-800 p-2 text-left text-emerald-400" onClick={() => void handleImportExample("digital-xor")}>
                     {locale === "zh" ? "数字仿真 · 异或门" : "Digital simulation · XOR"}
+                  </button></li>
+                  <li><button disabled={!workspaceReady} data-example-id="digital-dff" className="eda-surface-card w-full rounded-lg border border-slate-800 p-2 text-left text-emerald-400" onClick={() => void handleImportExample("digital-dff")}>
+                    {locale === "zh" ? "数字仿真 · D 触发器" : "Digital simulation · DFF"}
                   </button></li>
                   {examples.map((ex) => {
                     const loc = localizeExample(ex, locale);
@@ -2945,6 +2985,7 @@ export function Workbench() {
             {(
               [
                 ["waveform", t.tabWaveform],
+                ["mixed", locale === "zh" ? "混合信号" : "Mixed"],
                 ["digital", locale === "zh" ? "数字仿真" : "Digital"],
                 ["erc", `ERC · ${locale === "zh" ? "电气检查" : "Electrical check"} (${checks.length})`],
                 ["validation", t.tabValidation],
@@ -2985,6 +3026,11 @@ export function Workbench() {
 
         {!bottomCollapsed && (
           <div className="min-h-0 flex-1 overflow-hidden">
+          {bottomTab === "mixed" && <div className="h-full overflow-auto p-2 text-xs">
+            <button data-example-id="mixed" disabled={importing || !workspaceReady} className="rounded bg-sky-700 p-1 text-white" onClick={()=>void handleImportExample("mixed")}>{locale==="zh"?"新建并运行 RC 前馈示例":"Create and run RC demo"}</button>
+            <span> RC1 ≥ 0.5 V → 1 · NOT · 0/3.3 V → RC2 · Δt 10 µs · {locale==="zh"?"仅固定示例，禁止反馈，X 中止":"Fixed demo only, no feedback, X aborts"}</span>
+            {mixed && mixed.project===activeProject?.id && (typeof mixed.value==="string"?<div>{mixed.value}</div>:<MixedWave result={mixed.value}/>)}
+          </div>}
           {bottomTab === "digital" && (
             <div data-testid="digital" className="h-full overflow-auto p-3 text-xs">
               {schematic && <div className="mb-3 flex flex-wrap items-center gap-2">
@@ -2996,6 +3042,15 @@ export function Workbench() {
                 }}>{g}</button>)}
               </div>}
               {!digital && (locale === "zh" ? "打开异或门示例或在空白图中放置数字元件" : "Open Digital XOR or place digital parts on a blank sheet")}
+              {timed && digital && schematic && connectivity && <div className="mb-2 flex items-center gap-3">
+                <button className="rounded bg-sky-700 px-2 py-1 text-white" data-testid="digital-step" onClick={() => {
+                  const next = simulateDigital(schematic, connectivity, digital)!;
+                  setTrace([...trace.slice(0,-1), digital, next].slice(-24));
+                }}>{locale === "zh" ? "步进" : "Step"} +1 ns</button>
+                <button data-testid="digital-reset" onClick={() => setTrace([])}>{locale === "zh" ? "复位" : "Reset"}</button>
+                <strong>t = {digital.ns} ns</strong>
+                <span>{locale === "zh" ? "初始 CLK、Q 为 0 · 周期 2 ns · ↑ 采样 · X 未知" : "Initial CLK, Q = 0 · Period 2 ns · ↑ sample · X unknown"}</span>
+              </div>}
               {digital && schematic && <div className="flex flex-wrap gap-3">
                 {schematic.sheets[0].components.filter(c => !c.excludeFromSim).map(c => {
                   const level = digital.values.get(c.id) ?? "X";
@@ -3007,6 +3062,7 @@ export function Workbench() {
                     <output key={c.id} className="p-1 font-mono text-emerald-400">{c.ref} {gateOf(c.symbol)} = {level}</output>;
                 })}
               </div>}
+              {timed && digital && schematic && <DigitalWave frames={[...trace.slice(0,-1), digital]} parts={schematic.sheets[0].components.filter(c => !c.excludeFromSim)} />}
               {digital && [...digital.errors].map(error => <div className="mt-2 text-amber-400" key={error}>{error}</div>)}
             </div>
           )}
@@ -3192,4 +3248,21 @@ export function Workbench() {
       />
     </div>
   );
+}
+
+function DigitalWave({ frames, parts }: { frames: DigitalFrame[]; parts: {id:string;ref:string}[] }) {
+  return <svg data-testid="digital-wave" className="mt-2 font-mono" width={90+frames.length*44} height={22+parts.length*24}>
+    <text x={0} y={13} fill="currentColor">ns</text>
+    {frames.map((f,i) => <text key={f.ns} x={90+i*44} y={13} fill="currentColor">{f.ns}</text>)}
+    {parts.map((c,row) => <g key={c.id} transform={`translate(0 ${20+row*24})`}>
+      <text y={14} fill="currentColor">{c.ref}</text>
+      {frames.map((f,i) => {
+        const value = f.values.get(c.id) ?? "X";
+        const prev = frames[i-1]?.values.get(c.id);
+        const y = value === "1" ? 2 : 17;
+        return value === "X" ? <text key={f.ns} x={90+i*44} y={14} fill="#f59e0b">X</text> :
+          <path key={f.ns} stroke="#10b981" strokeWidth={2} fill="none" d={`M${90+i*44} ${prev && prev !== "X" && prev !== value ? 19-y : y} V${y} h44`}/>;
+      })}
+    </g>)}
+  </svg>;
 }

@@ -134,3 +134,40 @@ def test_project_document_crud_optimistic_lock_and_restore(tmp_path: Path) -> No
         r6 = restored.json()
         assert r6["revision"] == 6
         assert len(r6["content"]["sheets"][0]["wires"]) == 0
+
+
+def test_project_board(tmp_path: Path) -> None:
+    with _make_client(tmp_path) as client:
+
+        def project() -> str:
+            pid = client.post("/api/v1/projects", json={"name": "RC"}).json()["id"]
+            return f"/api/v1/projects/{pid}/documents"
+
+        url = project()
+        sid = client.post(url, json={"name": "RC"}).json()["id"]
+        content = dict(
+            kind="pcb",
+            schemaVersion=1,
+            schematicId=sid,
+            signature="rc",
+            width=72,
+            height=60,
+            positions=[dict(x=10, y=10)],
+            traces=[],
+        )
+        body = dict(kind="pcb", name="Board", content=content)
+        assert client.post(project(), json=body).is_error
+        assert client.post(url, json=body).status_code == 201
+        assert client.post(url, json=body).status_code == 409
+        path = "/api/v1/documents/pcb_" + sid
+        patch = dict(baseRevision=1, content=content, kind="checkpoint")
+        content["vias"] = [dict(x=81, y=4, group=0)]
+        assert client.patch(path, json=patch).is_error
+        content["vias"] = [dict(x=40, y=4, group=0)]
+        content["traces"] = [[0, 1, "bad"]]
+        assert client.patch(path, json=patch).is_error
+        content["traces"] = [[0, 1, "B.Cu"]]
+        content["width"] = 80
+        assert client.patch(path, json=patch).json()["revision"] == 2
+        assert client.patch(path, json=patch).status_code == 409
+        assert client.get(path).json()["content"] == content

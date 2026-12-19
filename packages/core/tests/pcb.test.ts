@@ -24,3 +24,65 @@ it("rejects malformed, overlapping and out-of-board placements", () => {
       pcbView(board, { ...initial, positions: [p, ...initial.positions.slice(1)] }),
     ).toThrow();
 });
+
+it("maps reversed pin order by number and rejects incompatible or stale packages", () => {
+  const source = structuredClone(board);
+  const f = source.footprints[0]!;
+  f.symbol = "builtin:R";
+  const pins = source.pads.filter((p) => p.part === 0);
+  f.pins = [pins[0]!, { ...pins[0]! }];
+  source.pads = f.pins;
+  f.pins.forEach((p, i) => {
+    p.pin = String(2 - i);
+    p.blocked = false;
+  });
+  const bottom = (footprint: string) =>
+    pcbView(source, {
+      positions: initial.positions.map((v, i) => (i ? v : { ...v, footprint })),
+      traces: [[0, 1, "B.Cu"]],
+    });
+  expect(bottom("R-DIN0207").air).toEqual([]);
+  expect(() => bottom("R0603")).toThrow();
+  const view = (footprint: string) =>
+    pcbView(source, {
+      ...initial,
+      positions: initial.positions.map((v, i) => (i ? v : { ...v, footprint })),
+    });
+  for (const [id, pitch] of Object.entries({ R0603: 1.65, R0805: 1.825, "R-DIN0207": 10.16 })) {
+    const [right, left] = view(id).pads;
+    expect(right!.x - left!.x).toBeCloseTo(pitch, 5);
+    expect(right!.land!.w).toBeLessThan(pitch);
+  }
+  expect(() => view("C0603")).toThrow();
+  expect(() => view("unknown")).toThrow();
+  f.symbol = "builtin:C";
+  for (const [id, pitch] of Object.entries({ C0603: 1.55, C0805: 1.9, "C-Disc5": 5 })) {
+    const [right, left] = view(id).pads;
+    expect(right!.x - left!.x).toBeCloseTo(pitch, 5);
+    expect(right!.land!.drill).toBe(id === "C-Disc5" ? 0.8 : 0);
+  }
+  f.pins[0]!.pin = "1";
+  expect(() => view("C0603")).toThrow();
+});
+
+it("bridges only the assigned net and restores airwires on disconnect", () => {
+  const [a, b] = air[0]!,
+    v = pads.length,
+    group = pads[a]!.group;
+  const vias = [
+    { x: 2, y: 2, group },
+    { x: 5, y: 2, group },
+  ];
+  const traces: Trace[] = [
+    [a, v],
+    [v, v + 1, "B.Cu"],
+    [v + 1, b, "F.Cu"],
+  ];
+  const view = (t: Trace[]) => pcbView(board, { ...initial, vias, traces: t });
+  expect(view(traces).air).toHaveLength(air.length - 1);
+  expect(view(traces.slice(1)).air).toEqual(air);
+  expect(() => view([[a, v, "B.Cu"]])).toThrow();
+  expect(() => view([[v, pads.findIndex((p) => p.group !== group)]])).toThrow();
+  expect(() => view([[v, v + 1, "X" as "B.Cu"]])).toThrow();
+  expect(() => pcbView(board, { ...initial, vias: [{ x: -1, y: 0, group }] })).toThrow();
+});

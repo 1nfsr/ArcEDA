@@ -732,13 +732,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
         await websocket.accept()
         container.event_bus.subscribe(project_id, websocket)
-        await websocket.send_json({"event": "connected", "projectId": project_id})
         try:
+            await websocket.send_json({"event": "connected", "projectId": project_id})
             while True:
                 msg: Any = await websocket.receive_text()
                 if msg == "ping":
                     await websocket.send_json({"event": "pong"})
-        except WebSocketDisconnect:
+        except (WebSocketDisconnect, ConnectionError):
             return
         finally:
             container.event_bus.unsubscribe(project_id, websocket)

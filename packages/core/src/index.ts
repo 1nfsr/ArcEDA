@@ -4,3 +4,6 @@ export * from "./commands.js";
 export * from "./erc.js";
 export * from "./digital.js";
 export * from "./pcb.js";
+export * from "./drc.js";
+export * from "./fabrication.js";
+export * from "./mixed.js";

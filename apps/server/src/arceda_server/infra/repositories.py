@@ -7,7 +7,8 @@ import uuid
 from datetime import UTC, datetime
 from typing import Any, cast
 
-from sqlalchemy import select
+from sqlalchemy import select, update
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, sessionmaker
 
 from ..domain.errors import ConflictError, NotFoundError
@@ -169,6 +170,8 @@ class SqlAlchemyDocumentRepository:
     ) -> DocumentRecord:
         now = utcnow()
         doc_id = f"doc_{uuid.uuid4().hex[:12]}"
+        if kind == "pcb":
+            doc_id = "pcb_" + content["schematicId"]
         stored_content = copy.deepcopy(content)
         if stored_content.get("id") in (None, "", "pending"):
             stored_content["id"] = doc_id
@@ -199,7 +202,12 @@ class SqlAlchemyDocumentRepository:
         with self._sf() as session:
             session.add(doc_row)
             session.add(rev_row)
-            session.commit()
+            try:
+                session.commit()
+            except IntegrityError as exc:
+                if kind == "pcb":
+                    raise ConflictError("PCB already exists. Reload the project.") from exc
+                raise
             session.refresh(doc_row)
             return _to_document(doc_row)
 
@@ -262,6 +270,20 @@ class SqlAlchemyDocumentRepository:
 
             new_revision = doc.revision + 1
             stored_content = copy.deepcopy(content)
+            # Claim this revision before touching history, including merged autosaves.
+            claimed = session.scalar(
+                update(DocumentORM)
+                .where(
+                    DocumentORM.id == document_id,
+                    DocumentORM.owner_id == ctx.owner_id,
+                    DocumentORM.deleted_at.is_(None),
+                    DocumentORM.revision == base_revision,
+                )
+                .values(revision=new_revision)
+                .returning(DocumentORM.id)
+            )
+            if claimed is None:
+                raise ConflictError("Revision conflict. Reload the document.")
             doc.content = stored_content
             doc.schema_version = schema_version
             doc.revision = new_revision
